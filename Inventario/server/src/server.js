@@ -264,6 +264,24 @@ async function syncFromTurso() {
 
     // 3. Sincronizar expedicao_novos
     try {
+      await executeTurso(`
+        CREATE TABLE IF NOT EXISTS expedicao_novos (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          lote_id TEXT NOT NULL,
+          localidade TEXT NOT NULL,
+          secretaria TEXT,
+          tipo TEXT NOT NULL,
+          patrimonio TEXT NOT NULL,
+          numero_serie TEXT,
+          marca_modelo TEXT,
+          origem_recurso TEXT DEFAULT 'Municipal',
+          data_expedicao TEXT NOT NULL,
+          usuario TEXT,
+          origem_registro TEXT DEFAULT 'bipagem_galpao',
+          observacoes TEXT,
+          created_at TEXT DEFAULT (datetime('now', 'localtime'))
+        );
+      `);
       const resExp = await executeTurso('SELECT * FROM expedicao_novos');
       if (resExp && resExp.results && resExp.results[0]?.response?.result) {
         const rowsExp = tursoResultToObjects(resExp.results[0].response.result);
@@ -3326,7 +3344,11 @@ app.post('/api/novos/expedir', async (req, res) => {
     insertTx(itens);
 
     if (insertedIds.length > 0) {
-      syncBatchToTurso('expedicao_novos', insertedIds).catch(err => console.error('[Turso sync error]:', err.message));
+      try {
+        await syncBatchToTurso('expedicao_novos', insertedIds);
+      } catch (tursoErr) {
+        console.error('[Turso sync error on expedir]:', tursoErr.message);
+      }
     }
 
     res.json({
@@ -3402,7 +3424,11 @@ app.post('/api/novos/importar', async (req, res) => {
     importTx(itens);
 
     if (insertedIds.length > 0) {
-      syncBatchToTurso('expedicao_novos', insertedIds).catch(err => console.error('[Turso sync error]:', err.message));
+      try {
+        await syncBatchToTurso('expedicao_novos', insertedIds);
+      } catch (tursoErr) {
+        console.error('[Turso sync error on expedir]:', tursoErr.message);
+      }
     }
 
     res.json({
@@ -3623,7 +3649,11 @@ app.delete('/api/novos/:id', async (req, res) => {
     if (!id) return res.status(400).json({ success: false, message: 'ID inválido.' });
 
     db.prepare('DELETE FROM expedicao_novos WHERE id = ?').run(id);
-    syncDeleteToTurso('expedicao_novos', [id]).catch(e => console.error('[Turso delete error]:', e.message));
+    try {
+      await syncDeleteToTurso('expedicao_novos', [id]);
+    } catch (e) {
+      console.error('[Turso delete error]:', e.message);
+    }
 
     res.json({ success: true, message: 'Item excluído com sucesso.' });
   } catch (err) {

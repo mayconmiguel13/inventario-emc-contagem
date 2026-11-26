@@ -9635,16 +9635,50 @@ function ExpedicaoNovosView({ notify, onNavigate }) {
   const [activeSubTab, setActiveSubTab] = useState('bipagem'); // 'bipagem' | 'historico' | 'conciliacao' | 'importar'
   
   // Dados de Expedição
-  const [localidade, setLocalidade] = useState('');
-  const [secretaria, setSecretaria] = useState('');
+  const [localidade, setLocalidade] = useState(() => {
+    try { return localStorage.getItem('coletor_novos_localidade') || ''; } catch (e) { return ''; }
+  });
+  const [secretaria, setSecretaria] = useState(() => {
+    try { return localStorage.getItem('coletor_novos_secretaria') || ''; } catch (e) { return ''; }
+  });
   const [tipoAtivo, setTipoAtivo] = useState('CPU'); // 'CPU' | 'MONITOR' | 'NOTEBOOK'
   const [marcaModelo, setMarcaModelo] = useState('Lenovo ThinkCentre M75q');
   const [origemRecurso, setOrigemRecurso] = useState('Municipal');
   const [barcodeInput, setBarcodeInput] = useState('');
-  const [loteItens, setLoteItens] = useState([]); // itens no lote atual em montagem
+  const [loteItens, setLoteItens] = useState(() => {
+    try {
+      const saved = localStorage.getItem('coletor_novos_lote_itens');
+      return saved ? JSON.parse(saved) : [];
+    } catch (e) {
+      return [];
+    }
+  }); // itens no lote atual em montagem (persistido em localStorage)
   const [salvandoLote, setSalvandoLote] = useState(false);
   const [ultimoBipado, setUltimoBipado] = useState(null);
   const [showConfigExtra, setShowConfigExtra] = useState(false);
+
+  // Sincronizar com localStorage para NUNCA perder os itens bipados se a tela recarregar
+  useEffect(() => {
+    try { localStorage.setItem('coletor_novos_lote_itens', JSON.stringify(loteItens)); } catch (e) {}
+  }, [loteItens]);
+
+  useEffect(() => {
+    try { localStorage.setItem('coletor_novos_localidade', localidade); } catch (e) {}
+  }, [localidade]);
+
+  useEffect(() => {
+    try { localStorage.setItem('coletor_novos_secretaria', secretaria); } catch (e) {}
+  }, [secretaria]);
+
+  const handleLimparLoteAtual = () => {
+    if (loteItens.length === 0) return;
+    if (window.confirm(`Deseja limpar todos os ${loteItens.length} itens deste lote atual? Eles ainda não foram gravados no banco.`)) {
+      setLoteItens([]);
+      setUltimoBipado(null);
+      try { localStorage.removeItem('coletor_novos_lote_itens'); } catch (e) {}
+      if (notify) notify('info', 'Lote atual limpo.');
+    }
+  };
 
   // REFS CRÍTICOS PARA ELIMINAR O BUG DE STALE CLOSURE NA CÂMERA AO VIVO
   const tipoAtivoRef = useRef('CPU');
@@ -10081,6 +10115,7 @@ function ExpedicaoNovosView({ notify, onNavigate }) {
         });
         setLoteItens([]);
         setUltimoBipado(null);
+        try { localStorage.removeItem('coletor_novos_lote_itens'); } catch (e) {}
         fetchResumo();
         fetchExpedidos(1);
         fetchLotes();
@@ -10485,6 +10520,45 @@ function ExpedicaoNovosView({ notify, onNavigate }) {
       {/* ========================================================= */}
       {activeSubTab === 'bipagem' && (
         <div className="d-flex flex-column gap-2">
+          {/* BARRA DE AÇÃO RÁPIDA: GRAVAR SAÍDA SE HOUVER ITENS NO LOTE */}
+          {loteItens.length > 0 && (
+            <div className="alert alert-primary border-primary d-flex align-items-center justify-content-between flex-wrap gap-2 mb-1 p-2 shadow-sm" style={{ borderRadius: '10px' }}>
+              <div className="d-flex align-items-center gap-2">
+                <span className="badge bg-primary text-white fs-12 px-2 py-1 font-monospace">
+                  📦 {loteItens.length} itens no lote
+                </span>
+                <span className="fs-12 fw-semibold text-dark">
+                  💻 {loteStats.cpus} CPUs | 🖥️ {loteStats.monitores} Monitores
+                </span>
+              </div>
+              <div className="d-flex gap-1">
+                <button
+                  type="button"
+                  className="btn btn-outline-danger btn-sm py-1 px-2 fs-11"
+                  onClick={handleLimparLoteAtual}
+                  title="Descartar itens deste lote"
+                >
+                  Limpar
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-success btn-sm py-1 px-3 fw-bold shadow-sm d-flex align-items-center gap-1"
+                  disabled={salvandoLote}
+                  onClick={handleGravarLote}
+                >
+                  {salvandoLote ? (
+                    <>
+                      <span className="spinner-border spinner-border-sm"></span> Gravando...
+                    </>
+                  ) : (
+                    <>
+                      <i className="ri-save-3-line"></i> Gravar Saída ({loteItens.length})
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
           {/* BLOCO COMPACTO 1: LOCALIDADE & TIPO DE ATIVO */}
           <div className="card shadow-sm border mb-0" style={{ borderRadius: '12px' }}>
             <div className="card-body p-2 p-sm-3 d-flex flex-column gap-2">
@@ -10831,6 +10905,44 @@ function ExpedicaoNovosView({ notify, onNavigate }) {
       {/* ========================================================= */}
       {activeSubTab === 'historico' && (
         <div className="d-flex flex-column gap-2">
+          {/* AVISO IMPORTANTE SE HOUVER ITENS NO LOTE ATUAL AGUARDANDO GRAVAÇÃO */}
+          {loteItens.length > 0 && (
+            <div className="alert alert-warning border-warning d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2 p-2 shadow-sm" style={{ borderRadius: '10px' }}>
+              <div>
+                <strong className="fs-13 d-block text-dark">
+                  ⚠️ Atenção: Você possui {loteItens.length} equipamentos bipados na aba "Bipar" que ainda não foram gravados no banco!
+                </strong>
+                <span className="fs-12 text-muted">
+                  💻 {loteStats.cpus} CPUs | 🖥️ {loteStats.monitores} Monitores aguardando gravação para <strong>{localidade || 'Localidade não informada'}</strong>.
+                </span>
+              </div>
+              <div className="d-flex gap-1">
+                <button
+                  type="button"
+                  className="btn btn-outline-dark btn-sm py-1 px-2 fs-11"
+                  onClick={() => setActiveSubTab('bipagem')}
+                >
+                  Ver Itens
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-success btn-sm py-1 px-3 fw-bold shadow-sm d-flex align-items-center gap-1"
+                  disabled={salvandoLote}
+                  onClick={handleGravarLote}
+                >
+                  {salvandoLote ? (
+                    <>
+                      <span className="spinner-border spinner-border-sm"></span> Gravando...
+                    </>
+                  ) : (
+                    <>
+                      <i className="ri-save-3-line"></i> Gravar Lote Agora ({loteItens.length})
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
           {/* SELETOR DIRETO DE TERMOS GERADOS PARA VISUALIZAR / BAIXAR */}
           <div className="card shadow-sm border mb-0" style={{ borderRadius: '12px' }}>
             <div className="card-body p-2 p-sm-3 d-flex flex-column gap-2">
