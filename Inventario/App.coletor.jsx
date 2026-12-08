@@ -6108,6 +6108,10 @@ function AuditoriaView({ onNavigate, notify }) {
   const [novoCodigoInput, setNovoCodigoInput] = useState('');
   const [isSubmittingFix, setIsSubmittingFix] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(null);
+  const [allQuarentenaFiltered, setAllQuarentenaFiltered] = useState([]);
+  const [selectedQuarentenaMap, setSelectedQuarentenaMap] = useState({});
+  const [confirmingBatchDelete, setConfirmingBatchDelete] = useState(false);
+  const [isDeletingBatch, setIsDeletingBatch] = useState(false);
 
   const fetchDiscrepancias = async () => {
     if (tab === 'diagnostico') {
@@ -6126,6 +6130,9 @@ function AuditoriaView({ onNavigate, notify }) {
         setTotalPages(json.totalPages || 1);
         if (json.kpis) setKpis(json.kpis);
         if (json.secretariasDisponiveis) setSecretariasDisponiveis(json.secretariasDisponiveis || []);
+        if (tab === 'quarentena') {
+          setAllQuarentenaFiltered(json.allFilteredItems || json.items || []);
+        }
       }
     } catch (e) {
       console.error(e);
@@ -6161,6 +6168,7 @@ function AuditoriaView({ onNavigate, notify }) {
   const handleSelectTab = (newTab) => {
     setTab(newTab);
     setItems([]);
+    setSelectedQuarentenaMap({});
     setLoading(newTab !== 'diagnostico');
     setPage(1);
     setSearch('');
@@ -6220,15 +6228,94 @@ function AuditoriaView({ onNavigate, notify }) {
       });
       const json = await res.json();
       if (json.success) {
+        setSelectedQuarentenaMap((prev) => {
+          if (!prev[item.id]) return prev;
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
         fetchDiscrepancias();
-        if (notify) notify('success', 'Pendência descartada com sucesso.');
+        if (notify) notify('success', json.message || 'Item excluído da quarentena com sucesso.');
       } else {
-        if (notify) notify('error', json.message || 'Erro ao descartar.');
-        else alert(json.message || 'Erro ao descartar.');
+        if (notify) notify('error', json.message || 'Erro ao excluir.');
+        else alert(json.message || 'Erro ao excluir.');
       }
     } catch (err) {
-      if (notify) notify('error', 'Erro de conexão ao descartar.');
-      else alert('Erro de conexão ao descartar.');
+      if (notify) notify('error', 'Erro de conexão ao excluir.');
+      else alert('Erro de conexão ao excluir.');
+    }
+  };
+
+  const selectedQuarentenaList = Object.values(selectedQuarentenaMap);
+  const selectedCount = selectedQuarentenaList.length;
+  const allPageSelected = tab === 'quarentena' && items.length > 0 && items.every((r) => Boolean(selectedQuarentenaMap[r.id]));
+  const allFilteredSelected = tab === 'quarentena' && allQuarentenaFiltered.length > 0 && allQuarentenaFiltered.every((r) => Boolean(selectedQuarentenaMap[r.id]));
+
+  const toggleSelectOneQuarentena = (row) => {
+    setSelectedQuarentenaMap((prev) => {
+      const next = { ...prev };
+      if (next[row.id]) delete next[row.id];
+      else next[row.id] = { id: row.id, formId: row.formId, fieldKey: row.fieldKey, codigoDeclarado: row.codigoDeclarado, servidor: row.servidor, tipo: row.tipo };
+      return next;
+    });
+  };
+
+  const toggleSelectPageQuarentena = () => {
+    setSelectedQuarentenaMap((prev) => {
+      const next = { ...prev };
+      if (allPageSelected) {
+        items.forEach((r) => { delete next[r.id]; });
+      } else {
+        items.forEach((r) => {
+          next[r.id] = { id: r.id, formId: r.formId, fieldKey: r.fieldKey, codigoDeclarado: r.codigoDeclarado, servidor: r.servidor, tipo: r.tipo };
+        });
+      }
+      return next;
+    });
+  };
+
+  const selectAllFilteredQuarentena = () => {
+    const next = {};
+    allQuarentenaFiltered.forEach((r) => {
+      next[r.id] = { id: r.id, formId: r.formId, fieldKey: r.fieldKey, codigoDeclarado: r.codigoDeclarado, servidor: r.servidor, tipo: r.tipo };
+    });
+    setSelectedQuarentenaMap(next);
+  };
+
+  const clearSelectedQuarentena = () => {
+    setSelectedQuarentenaMap({});
+  };
+
+  const handleExecuteBatchDeleteQuarentena = async () => {
+    if (selectedCount === 0) return;
+    setIsDeletingBatch(true);
+    try {
+      const res = await fetch(`${API_BASE}/auditoria/descartar-quarentena-lote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: selectedQuarentenaList.map((it) => ({
+            formId: it.formId,
+            fieldKey: it.fieldKey
+          }))
+        })
+      });
+      const json = await res.json();
+      if (json.success) {
+        setConfirmingBatchDelete(false);
+        setSelectedQuarentenaMap({});
+        setPage(1);
+        fetchDiscrepancias();
+        if (notify) notify('success', json.message || `${json.totalExcluidos} item(ns) excluído(s) da quarentena!`);
+      } else {
+        if (notify) notify('error', json.message || 'Erro ao excluir itens selecionados.');
+        else alert(json.message || 'Erro ao excluir itens selecionados.');
+      }
+    } catch (err) {
+      if (notify) notify('error', 'Erro de conexão ao excluir lote.');
+      else alert('Erro de conexão ao excluir lote.');
+    } finally {
+      setIsDeletingBatch(false);
     }
   };
 
@@ -6346,7 +6433,7 @@ function AuditoriaView({ onNavigate, notify }) {
                     <span className="badge bg-info text-white fs-9 rounded-pill">Editar</span>
                   </div>
                   <h4 className="fs-20 fw-bold text-info mb-0 font-monospace">
-                    {(kpis.quarentenaCount || 401).toLocaleString('pt-BR')}
+                    {(kpis.quarentenaCount ?? 0).toLocaleString('pt-BR')}
                   </h4>
                   <small className="text-muted fs-10 mt-1 d-block text-truncate">
                     "não tenho", "NT", "ausencia", etc.
@@ -6444,7 +6531,7 @@ function AuditoriaView({ onNavigate, notify }) {
                   onClick={() => handleSelectTab('quarentena')}
                   title="Textos como 'não tenho', 'não sei', etc. isolados para correção"
                 >
-                  🛡️ Quarentena / Textos ({kpis.quarentenaCount || 401})
+                  🛡️ Quarentena / Textos ({kpis.quarentenaCount ?? 0})
                 </button>
                 <button
                   type="button"
@@ -7053,33 +7140,136 @@ function AuditoriaView({ onNavigate, notify }) {
           ) : (
             /* TAB 4: QUARENTENA / INCONSISTÊNCIAS */
             <div>
-              <div className="p-3 bg-soft-info border-bottom d-flex align-items-center justify-content-between">
+              <div className="p-3 bg-soft-info border-bottom d-flex flex-wrap align-items-center justify-content-between gap-2">
                 <div className="d-flex align-items-center gap-2">
-                  <i className="ri-information-line fs-20 text-info"></i>
+                  <i className="ri-shield-check-line fs-20 text-info"></i>
                   <div>
-                    <strong className="text-dark fs-13 d-block">Quarentena de Textos Inconclusivos</strong>
+                    <strong className="text-dark fs-13 d-block">
+                      Quarentena de Textos Inconclusivos — Isolados Automaticamente da Base Ativa
+                    </strong>
                     <span className="text-muted fs-12">
-                      Estes registros continham textos informativos (ex: "Utilizo notebook de compensação", "somente notebook", "não tenho", "NT", "ausencia", "x", etc.) e foram isolados para não distorcer a base de ativos. Você pode digitar o código de patrimônio correto para reintegrá-lo à base ativa ou descartar a pendência.
+                      Estes textos (ex: "N/A", "NÃO POSSUO", "XXXXX") <strong>já não contam como equipamentos pendentes</strong> nas rotas nem nos painéis. Você pode corrigir um patrimônio real ou selecionar 1, vários ou todos para excluir apenas o campo em quarentena (preservando o servidor e seus outros equipamentos válidos).
                     </span>
                   </div>
                 </div>
+
+                {/* Controles Rápidos de Seleção e Exclusão */}
+                {items.length > 0 && (
+                  <div className="d-flex flex-wrap align-items-center gap-2 ms-auto">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${allPageSelected ? 'btn-secondary' : 'btn-outline-secondary'}`}
+                      onClick={toggleSelectPageQuarentena}
+                    >
+                      <i className="ri-checkbox-multiple-line me-1"></i>
+                      {allPageSelected ? 'Desmarcar Página' : `Selecionar Página (${items.length})`}
+                    </button>
+
+                    {allQuarentenaFiltered.length > items.length && !allFilteredSelected && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-info fw-semibold"
+                        onClick={selectAllFilteredQuarentena}
+                      >
+                        <i className="ri-check-double-line me-1"></i>
+                        Selecionar Todos ({allQuarentenaFiltered.length})
+                      </button>
+                    )}
+
+                    {selectedCount > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-light border text-muted"
+                          onClick={clearSelectedQuarentena}
+                        >
+                          Limpar ({selectedCount})
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger fw-bold d-flex align-items-center gap-1 shadow-sm"
+                          onClick={() => setConfirmingBatchDelete(true)}
+                        >
+                          <i className="ri-delete-bin-6-line"></i>
+                          Excluir Selecionados ({selectedCount})
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {/* Barra de Seleção Ativa */}
+              {selectedCount > 0 && (
+                <div className="px-3 py-2 bg-soft-danger border-bottom d-flex flex-wrap align-items-center justify-content-between gap-2">
+                  <div className="fs-12 text-danger fw-semibold d-flex align-items-center gap-2">
+                    <i className="ri-checkbox-circle-fill fs-15"></i>
+                    <span>
+                      <strong>{selectedCount}</strong> item(ns) selecionado(s) para exclusão cirúrgica da quarentena.
+                      {!allFilteredSelected && allQuarentenaFiltered.length > selectedCount && (
+                        <button
+                          type="button"
+                          className="btn btn-link btn-sm p-0 ms-2 fs-12 fw-bold text-danger text-decoration-underline"
+                          onClick={selectAllFilteredQuarentena}
+                        >
+                          Selecionar todos os {allQuarentenaFiltered.length} itens filtrados
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  <div className="d-flex align-items-center gap-2">
+                    <span className="badge bg-white text-dark border fs-11">
+                      <i className="ri-lock-2-line text-success me-1"></i>
+                      Preserva cadastro e demais patrimônios do servidor
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm fw-bold"
+                      onClick={() => setConfirmingBatchDelete(true)}
+                    >
+                      <i className="ri-delete-bin-line me-1"></i> Excluir {selectedCount} Item(ns)
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="table-responsive d-none d-md-block">
                 <table className="table table-striped table-hover align-middle table-nowrap mb-0 border-top">
                   <thead className="table-light text-uppercase fs-11 fw-bold text-muted border-bottom">
                     <tr>
+                      <th style={{ width: '44px' }} className="text-center">
+                        <input
+                          type="checkbox"
+                          className="form-check-input"
+                          style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                          checked={allPageSelected}
+                          onChange={toggleSelectPageQuarentena}
+                          title="Selecionar todos desta página"
+                        />
+                      </th>
                       <th style={{ width: '160px' }}>Texto Declarado</th>
                       <th style={{ width: '90px' }}>Tipo</th>
                       <th style={{ minWidth: '220px' }}>Servidor Responsável</th>
                       <th style={{ minWidth: '200px' }}>Secretaria / Unidade</th>
                       <th style={{ minWidth: '150px' }}>Telefone</th>
-                      <th style={{ width: '190px' }} className="text-center">Ações</th>
+                      <th style={{ width: '210px' }} className="text-center">Ações</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map((row) => (
-                      <tr key={row.id}>
-                        <td>
+                    {items.map((row) => {
+                      const isRowSelected = Boolean(selectedQuarentenaMap[row.id]);
+                      return (
+                      <tr key={row.id} className={isRowSelected ? 'table-active bg-soft-danger' : ''}>
+                        <td className="text-center">
+                          <input
+                            type="checkbox"
+                            className="form-check-input"
+                            style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                            checked={isRowSelected}
+                            onChange={() => toggleSelectOneQuarentena(row)}
+                          />
+                        </td>
+                        <td onClick={() => toggleSelectOneQuarentena(row)} style={{ cursor: 'pointer' }}>
                           <span className="badge badge-soft-danger font-monospace fs-12 px-2 py-1 text-uppercase">
                             "{row.codigoDeclarado}"
                           </span>
@@ -7126,28 +7316,40 @@ function AuditoriaView({ onNavigate, notify }) {
                             </button>
                             <button
                               type="button"
-                              className="btn btn-soft-danger btn-sm"
+                              className="btn btn-soft-danger btn-sm d-flex align-items-center gap-1"
                               onClick={() => handleDescartarInconsistencia(row)}
-                              title="Descartar (servidor realmente sem este equipamento)"
+                              title="Excluir apenas este item da quarentena (preserva o servidor)"
                             >
-                              <i className="ri-close-line"></i>
+                              <i className="ri-delete-bin-line"></i> Excluir
                             </button>
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    );
+                    })}
                   </tbody>
                 </table>
               </div>
 
               {/* MOBILE CARDS FOR QUARENTENA */}
               <div className="d-md-none p-2">
-                {items.map((row) => (
-                  <div key={row.id} className="mobile-asset-card">
+                {items.map((row) => {
+                  const isRowSelected = Boolean(selectedQuarentenaMap[row.id]);
+                  return (
+                  <div key={row.id} className={`mobile-asset-card ${isRowSelected ? 'border-danger bg-soft-danger' : ''}`}>
                     <div className="card-top-row">
-                      <span className="badge badge-soft-danger font-monospace fs-12 px-2 py-1 text-uppercase text-truncate" style={{ maxWidth: '70%' }}>
-                        "{row.codigoDeclarado}"
-                      </span>
+                      <div className="d-flex align-items-center gap-2" style={{ maxWidth: '72%' }}>
+                        <input
+                          type="checkbox"
+                          className="form-check-input m-0 flex-shrink-0"
+                          style={{ width: '18px', height: '18px' }}
+                          checked={isRowSelected}
+                          onChange={() => toggleSelectOneQuarentena(row)}
+                        />
+                        <span className="badge badge-soft-danger font-monospace fs-12 px-2 py-1 text-uppercase text-truncate">
+                          "{row.codigoDeclarado}"
+                        </span>
+                      </div>
                       <span className="badge badge-soft-secondary">{row.tipo}</span>
                     </div>
                     <div className="card-info-row">
@@ -7182,13 +7384,14 @@ function AuditoriaView({ onNavigate, notify }) {
                         className="btn btn-soft-danger btn-sm px-3"
                         style={{ minHeight: '38px' }}
                         onClick={() => handleDescartarInconsistencia(row)}
-                        title="Descartar pendência"
+                        title="Excluir item da quarentena"
                       >
-                        <i className="ri-close-line fs-14"></i> Descartar
+                        <i className="ri-delete-bin-line fs-14"></i> Excluir
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -7448,6 +7651,122 @@ function AuditoriaView({ onNavigate, notify }) {
           </div>
         </div>
       )}
+
+      {/* 5. MODAL DE CONFIRMAÇÃO DE EXCLUSÃO INDIVIDUAL DA QUARENTENA */}
+      {confirmingDiscard && (
+        <div className="modal show d-block" tabIndex="-1" style={{ backgroundColor: 'rgba(0,0,0,0.55)', zIndex: 1055 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content border-0 shadow">
+              <div className="modal-header bg-danger text-white py-2">
+                <h6 className="modal-title fs-14 fw-semibold">
+                  <i className="ri-delete-bin-line me-1"></i> Excluir Item da Quarentena
+                </h6>
+                <button type="button" className="btn-close btn-close-white" onClick={() => setConfirmingDiscard(null)}></button>
+              </div>
+              <div className="modal-body p-4 text-center">
+                <div className="avatar-md mx-auto mb-3 text-danger">
+                  <i className="ri-shield-check-line display-5"></i>
+                </div>
+                <h5 className="fs-16 fw-bold">Excluir este texto da quarentena?</h5>
+                <p className="text-muted fs-13 mb-2">
+                  Servidor: <strong>{confirmingDiscard.servidor}</strong><br />
+                  Campo: <strong>{confirmingDiscard.fieldKey} ({confirmingDiscard.tipo})</strong> • Texto: <code className="fw-bold text-danger">"{confirmingDiscard.codigoDeclarado}"</code>
+                </p>
+                <div className="alert alert-success py-2 px-3 fs-12 text-start mb-3">
+                  <i className="ri-lock-2-line me-1"></i>
+                  <strong>Exclusão Cirúrgica Garantida:</strong> Somente este campo de texto será limpo. O cadastro do servidor e quaisquer outros equipamentos válidos (CPU, Monitor, Notebook) na mesma ficha serão <strong>100% preservados</strong>.
+                </div>
+                <div className="d-flex justify-content-center gap-2">
+                  <button type="button" className="btn btn-light border" onClick={() => setConfirmingDiscard(null)}>
+                    Cancelar
+                  </button>
+                  <button type="button" className="btn btn-danger fw-bold" onClick={handleExecuteDescarte}>
+                    <i className="ri-delete-bin-line me-1"></i> Confirmar Exclusão
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6. MODAL DE CONFIRMAÇÃO DE EXCLUSÃO EM LOTE DA QUARENTENA */}
+      {confirmingBatchDelete && selectedCount > 0 && (
+        <div className="modal show d-block" tabIndex="-1" style={{ backgroundColor: 'rgba(0,0,0,0.55)', zIndex: 1055 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content border-0 shadow">
+              <div className="modal-header bg-danger text-white py-2">
+                <h6 className="modal-title fs-14 fw-semibold">
+                  <i className="ri-delete-bin-6-line me-1"></i> Excluir {selectedCount} Item(ns) da Quarentena
+                </h6>
+                <button
+                  type="button"
+                  className="btn-close btn-close-white"
+                  disabled={isDeletingBatch}
+                  onClick={() => setConfirmingBatchDelete(false)}
+                ></button>
+              </div>
+              <div className="modal-body p-4">
+                <div className="text-center mb-3">
+                  <span className="badge bg-soft-danger text-danger fs-14 px-3 py-2 font-monospace">
+                    {selectedCount} registro(s) selecionado(s)
+                  </span>
+                </div>
+                <div className="alert alert-success py-2 px-3 fs-12 mb-3">
+                  <i className="ri-shield-check-fill me-1 text-success fs-14"></i>
+                  <strong>Garantia de Preservação de Dados:</strong>
+                  <ul className="mb-0 mt-1 ps-3">
+                    <li>Apenas o campo com texto inválido na quarentena será apagado.</li>
+                    <li>Nenhuma ficha de servidor será deletada.</li>
+                    <li>Todos os patrimônios reais (CPUs, Monitores, Notebooks) informados pelos mesmos servidores permanecem intactos.</li>
+                    <li>Sincronização imediata com o banco em nuvem (Turso).</li>
+                  </ul>
+                </div>
+                <div className="border rounded p-2 bg-light mb-3" style={{ maxHeight: '130px', overflowY: 'auto' }}>
+                  <small className="text-muted fw-bold d-block mb-1 fs-11 text-uppercase">Amostra dos itens selecionados:</small>
+                  {selectedQuarentenaList.slice(0, 8).map((it) => (
+                    <div key={it.id} className="fs-11 text-truncate border-bottom py-1">
+                      <code className="text-danger fw-bold">"{it.codigoDeclarado}"</code> • <span className="badge bg-secondary-subtle text-dark">{it.tipo}</span> • {it.servidor}
+                    </div>
+                  ))}
+                  {selectedCount > 8 && (
+                    <div className="fs-11 text-muted pt-1 fst-italic">
+                      ... e mais {selectedCount - 8} item(ns) selecionado(s).
+                    </div>
+                  )}
+                </div>
+                <div className="d-flex justify-content-end gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-light border"
+                    disabled={isDeletingBatch}
+                    onClick={() => setConfirmingBatchDelete(false)}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger fw-bold"
+                    disabled={isDeletingBatch}
+                    onClick={handleExecuteBatchDeleteQuarentena}
+                  >
+                    {isDeletingBatch ? (
+                      <>
+                        <span className="spinner-border spinner-border-sm me-1"></span>
+                        Excluindo e Sincronizando...
+                      </>
+                    ) : (
+                      <>
+                        <i className="ri-delete-bin-6-line me-1"></i> Confirmar Exclusão ({selectedCount})
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -7534,39 +7853,6 @@ function ExcedentesView({ onUpdated, notify }) {
           </div>
         )}
       </div>
-
-      {/* Modal de Confirmação de Descarte de Pendência */}
-      {confirmingDiscard && (
-        <div className="modal show d-block" tabIndex="-1" style={{ backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1055 }}>
-          <div className="modal-dialog modal-dialog-centered">
-            <div className="modal-content border-0 shadow">
-              <div className="modal-header bg-danger text-white py-2">
-                <h6 className="modal-title fs-14 fw-semibold">
-                  <i className="ri-delete-bin-line me-1"></i> Confirmar Descarte de Pendência
-                </h6>
-                <button type="button" className="btn-close btn-close-white" onClick={() => setConfirmingDiscard(null)}></button>
-              </div>
-              <div className="modal-body p-4 text-center">
-                <div className="avatar-md mx-auto mb-3 text-danger">
-                  <i className="ri-alert-line display-5"></i>
-                </div>
-                <h5 className="fs-16">Descartar pendência de conferência?</h5>
-                <p className="text-muted fs-13 mb-3">
-                  Confirmar que o servidor <strong>{confirmingDiscard.servidor}</strong> não possui este equipamento? A pendência com código declarado <code className="fw-bold">{confirmingDiscard.codigoDeclarado}</code> será descartada permanentemente da auditoria.
-                </p>
-                <div className="d-flex justify-content-center gap-2">
-                  <button type="button" className="btn btn-light" onClick={() => setConfirmingDiscard(null)}>
-                    Cancelar
-                  </button>
-                  <button type="button" className="btn btn-danger" onClick={handleExecuteDescarte}>
-                    <i className="ri-delete-bin-line me-1"></i> Confirmar Descarte
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

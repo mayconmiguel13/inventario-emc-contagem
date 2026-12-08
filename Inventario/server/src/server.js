@@ -301,6 +301,30 @@ async function syncFromTurso() {
       console.warn('[Turso Sync expedicao_novos warning]:', e.message);
     }
 
+    // 4. Sincronizar inventario_rows (preserva correções e limpezas de quarentena na nuvem)
+    try {
+      const resInv = await executeTurso('SELECT id, row_json, status_logistica, updated_at FROM inventario_rows');
+      if (resInv && resInv.results && resInv.results[0]?.response?.result) {
+        const rowsInv = tursoResultToObjects(resInv.results[0].response.result);
+        if (rowsInv.length > 0) {
+          const updateInv = db.prepare(`
+            UPDATE inventario_rows 
+            SET row_json = @row_json, 
+                status_logistica = COALESCE(@status_logistica, status_logistica),
+                updated_at = @updated_at
+            WHERE id = @id
+          `);
+          const runInvTx = db.transaction((items) => {
+            for (const it of items) updateInv.run(it);
+          });
+          runInvTx(rowsInv);
+          console.log(`[Turso] Sincronizados ${rowsInv.length} formulários em inventario_rows.`);
+        }
+      }
+    } catch (e) {
+      console.warn('[Turso Sync inventario_rows warning]:', e.message);
+    }
+
     lastTursoSyncTime = new Date().toLocaleString('pt-BR');
     lastTursoStatus = 'Conectado e Sincronizado';
     invalidateCache();
@@ -738,10 +762,25 @@ function getCompiledEquipamentos() {
       const rowConf = confByRowId.get(r.id);
       const d = r.data || {};
 
-      const cpuRaw = r.cpu || d['Patrimônio da CPU'] || '';
-      const monRaw = r.monitor || d['Patrimônio do Monitor'] || '';
-      const monAvRaw = r.monitorAvulso || d['Patrimônio do Monitor Avulso'] || '';
-      const noteRaw = r.notebook || d['Patrimônio do Notebook'] || '';
+      const rawCpu = r.cpu || d['Patrimônio da CPU'] || '';
+      const rawMon = r.monitor || d['Patrimônio do Monitor'] || '';
+      const rawMonAv = r.monitorAvulso || d['Patrimônio do Monitor Avulso'] || '';
+      const rawNote = r.notebook || d['Patrimônio do Notebook'] || '';
+
+      // Qualquer texto em quarentena (ex: "N/A", "NÃO TENHO", "XXXXX") é automaticamente isolado da base ativa
+      const isValidActiveAsset = (val) => {
+        if (!val) return false;
+        const s = String(val).trim();
+        if (!s || s === '-' || s === '--' || isJunkCodeText(s)) return false;
+        const cleaned = cleanAssetCode(s);
+        if (!cleaned || cleaned === '-' || cleaned === 'NULL' || isJunkCodeText(cleaned)) return false;
+        return true;
+      };
+
+      const cpuRaw = isValidActiveAsset(rawCpu) ? rawCpu : '';
+      const monRaw = isValidActiveAsset(rawMon) ? rawMon : '';
+      const monAvRaw = isValidActiveAsset(rawMonAv) ? rawMonAv : '';
+      const noteRaw = isValidActiveAsset(rawNote) ? rawNote : '';
 
       const cpuClean = cpuRaw && cpuRaw !== '-' ? cleanAssetCode(cpuRaw).toUpperCase() : '';
       const monClean = monRaw && monRaw !== '-' ? cleanAssetCode(monRaw).toUpperCase() : '';
@@ -3086,6 +3125,9 @@ app.get('/api/auditoria/discrepancias', (req, res) => {
     }
 
     const total = currentList.length;
+    const allFilteredItems = tab === 'quarentena'
+      ? currentList.map(q => ({ id: q.id, formId: q.formId, fieldKey: q.fieldKey, codigoDeclarado: q.codigoDeclarado, servidor: q.servidor, tipo: q.tipo }))
+      : undefined;
     const pageNum = parseInt(page, 10) || 1;
     const limitNum = limit === 'todas' ? total : (parseInt(limit, 10) || 50);
     const paginated = limit === 'todas' ? currentList : currentList.slice((pageNum - 1) * limitNum, pageNum * limitNum);
@@ -3099,7 +3141,8 @@ app.get('/api/auditoria/discrepancias', (req, res) => {
       page: pageNum,
       limit: limitNum,
       totalPages: Math.ceil(total / limitNum) || 1,
-      items: paginated
+      items: paginated,
+      allFilteredItems
     });
   } catch (err) {
     console.error('Error auditoria:', err);
@@ -3154,11 +3197,21 @@ app.get('/api/auditoria/export', (req, res) => {
 });
 
 // Corrigir inconsistência / editar e retornar à base ativa
-app.post('/api/auditoria/corrigir-inconsistencia', (req, res) => {
+const ALLOWED_QUARANTINE_FIELDS = new Set([
+  'Patrimônio da CPU',
+  'Patrimônio do Monitor',
+  'Patrimônio do Monitor Avulso',
+  'Patrimônio do Notebook'
+]);
+
+app.post('/api/auditoria/corrigir-inconsistencia', async (req, res) => {
   try {
     const { formId, fieldKey, novoCodigo } = req.body;
     if (!formId || !fieldKey || !novoCodigo || !String(novoCodigo).trim()) {
       return res.status(400).json({ success: false, message: 'Informe o novo código de patrimônio.' });
+    }
+    if (!ALLOWED_QUARANTINE_FIELDS.has(fieldKey)) {
+      return res.status(400).json({ success: false, message: 'Campo inválido para alteração.' });
     }
 
     const row = db.prepare("SELECT * FROM inventario_rows WHERE id = ?").get(formId);
@@ -3169,12 +3222,16 @@ app.post('/api/auditoria/corrigir-inconsistencia', (req, res) => {
     const data = JSON.parse(row.row_json);
     const cleanedCode = cleanAssetCode(novoCodigo);
     data[fieldKey] = cleanedCode;
+    const nowIso = new Date().toISOString();
 
-    db.prepare("UPDATE inventario_rows SET row_json = ? WHERE id = ?").run(JSON.stringify(data), formId);
+    db.prepare("UPDATE inventario_rows SET row_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(data), nowIso, formId);
+    invalidateCache();
 
-    // Invalidate memory cache so next request recalculates
-    cachedBase = null;
-    cacheTimestamp = 0;
+    try {
+      await syncRecordToTurso('inventario_rows', formId);
+    } catch (e) {
+      console.error('[Turso sync corrigir-inconsistencia error]:', e.message);
+    }
 
     res.json({
       success: true,
@@ -3186,12 +3243,15 @@ app.post('/api/auditoria/corrigir-inconsistencia', (req, res) => {
   }
 });
 
-// Descartar inconsistência (marcar que o servidor realmente não tem esse equipamento)
-app.post('/api/auditoria/descartar-inconsistencia', (req, res) => {
+// Descartar inconsistência individual (marcar que o servidor realmente não tem esse equipamento)
+app.post('/api/auditoria/descartar-inconsistencia', async (req, res) => {
   try {
     const { formId, fieldKey } = req.body;
     if (!formId || !fieldKey) {
       return res.status(400).json({ success: false, message: 'Dados incompletos.' });
+    }
+    if (!ALLOWED_QUARANTINE_FIELDS.has(fieldKey)) {
+      return res.status(400).json({ success: false, message: 'Operação bloqueada: apenas campos de quarentena podem ser limpos.' });
     }
 
     const row = db.prepare("SELECT * FROM inventario_rows WHERE id = ?").get(formId);
@@ -3200,20 +3260,118 @@ app.post('/api/auditoria/descartar-inconsistencia', (req, res) => {
     }
 
     const data = JSON.parse(row.row_json);
+    const currentVal = data[fieldKey];
+    if (currentVal && !isJunkCodeText(String(currentVal)) && !isJunkCodeText(cleanAssetCode(String(currentVal)))) {
+      return res.status(400).json({ success: false, message: 'Segurança: este campo contém um patrimônio válido e não está em quarentena.' });
+    }
+
     data[fieldKey] = null;
+    const nowIso = new Date().toISOString();
 
-    db.prepare("UPDATE inventario_rows SET row_json = ? WHERE id = ?").run(JSON.stringify(data), formId);
+    db.prepare("UPDATE inventario_rows SET row_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(data), nowIso, formId);
+    invalidateCache();
 
-    // Invalidate memory cache
-    cachedBase = null;
-    cacheTimestamp = 0;
+    try {
+      await syncRecordToTurso('inventario_rows', formId);
+    } catch (e) {
+      console.error('[Turso sync descartar-inconsistencia error]:', e.message);
+    }
 
     res.json({
       success: true,
-      message: 'Pendência descartada: servidor marcado como sem este equipamento.'
+      message: 'Item excluído da quarentena com sucesso (demais dados do servidor preservados).'
     });
   } catch (err) {
     console.error('Erro ao descartar inconsistência:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Excluir em lote itens selecionados da Quarentena (cirúrgico: preserva servidor e demais equipamentos válidos)
+app.post('/api/auditoria/descartar-quarentena-lote', async (req, res) => {
+  try {
+    const { items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Nenhum item selecionado para exclusão.' });
+    }
+
+    // Agrupar campos a limpar por formId para atualizar cada ficha de servidor uma única vez
+    const fieldsByFormId = new Map();
+    for (const it of items) {
+      const fId = Number(it.formId);
+      const fKey = String(it.fieldKey || '');
+      if (!fId || !ALLOWED_QUARANTINE_FIELDS.has(fKey)) continue;
+      if (!fieldsByFormId.has(fId)) fieldsByFormId.set(fId, new Set());
+      fieldsByFormId.get(fId).add(fKey);
+    }
+
+    if (fieldsByFormId.size === 0) {
+      return res.status(400).json({ success: false, message: 'Nenhum campo válido de quarentena identificado.' });
+    }
+
+    const selectRowStmt = db.prepare("SELECT id, row_json FROM inventario_rows WHERE id = ?");
+    const updateRowStmt = db.prepare("UPDATE inventario_rows SET row_json = ?, updated_at = ? WHERE id = ?");
+    const nowIso = new Date().toISOString();
+
+    let totalFieldsCleared = 0;
+    const affectedFormIds = [];
+
+    const runBatchTx = db.transaction(() => {
+      for (const [fId, fieldSet] of fieldsByFormId.entries()) {
+        const row = selectRowStmt.get(fId);
+        if (!row) continue;
+        let data;
+        try {
+          data = JSON.parse(row.row_json);
+        } catch (e) {
+          continue;
+        }
+
+        let changed = false;
+        for (const fKey of fieldSet) {
+          const val = data[fKey];
+          if (val === null || val === undefined || String(val).trim() === '') continue;
+          const rawStr = String(val).trim();
+          const cleanStr = cleanAssetCode(rawStr);
+          // Trava dupla de segurança: SOMENTE apaga se o valor realmente for texto de quarentena!
+          if (isJunkCodeText(rawStr) || isJunkCodeText(cleanStr)) {
+            data[fKey] = null;
+            changed = true;
+            totalFieldsCleared++;
+          }
+        }
+
+        if (changed) {
+          updateRowStmt.run(JSON.stringify(data), nowIso, fId);
+          affectedFormIds.push(fId);
+        }
+      }
+    });
+
+    runBatchTx();
+    invalidateCache();
+
+    // Sincronizar em lotes de 50 registros com o Turso Cloud para persistência permanente
+    if (affectedFormIds.length > 0) {
+      try {
+        const chunkSize = 50;
+        for (let i = 0; i < affectedFormIds.length; i += chunkSize) {
+          const chunk = affectedFormIds.slice(i, i + chunkSize);
+          await syncBatchToTurso('inventario_rows', chunk);
+        }
+      } catch (e) {
+        console.error('[Turso batch sync descartar-quarentena-lote error]:', e.message);
+      }
+    }
+
+    res.json({
+      success: true,
+      totalExcluidos: totalFieldsCleared,
+      formulariosAtualizados: affectedFormIds.length,
+      message: `${totalFieldsCleared} item(ns) excluído(s) da quarentena com sucesso! Todos os demais dados e patrimônios válidos dos servidores foram preservados.`
+    });
+  } catch (err) {
+    console.error('Erro ao excluir lote da quarentena:', err);
     res.status(500).json({ success: false, message: err.message });
   }
 });
