@@ -3820,6 +3820,344 @@ app.delete('/api/novos/:id', async (req, res) => {
   }
 });
 
+// ==========================================
+// MÓDULO: RELATÓRIO EXECUTIVO DE TROCAS POR SECRETARIA (APRESENTAÇÃO GERENCIAL)
+// ==========================================
+app.get('/api/relatorios/executivo-secretarias', (req, res) => {
+  try {
+    const { contractItems } = getLookupMaps();
+    const compiledEq = getCompiledEquipamentos();
+    const formItems = compiledEq.items || [];
+
+    const isCollected = (st) => st === 'no_galpao' || st === 'devolvido_emc';
+    const normalizeSecKey = (s) => String(s || '').trim().toUpperCase();
+
+    const secMap = new Map();
+    const ensureSec = (secName) => {
+      const key = normalizeSecKey(secName) || 'NÃO INFORMADA';
+      if (!secMap.has(key)) {
+        secMap.set(key, {
+          secretaria: key,
+          servidores: 0,
+          // Previsto no Formulário (ativos reais, sem quarentena)
+          previstoCpus: 0,
+          previstoMonitores: 0,
+          previstoNotebooks: 0,
+          previstoTotal: 0,
+          // Trocados / Recolhidos EMC (Galpão + Devolvidos à EMC)
+          recolhidoCpus: 0,
+          recolhidoMonitores: 0,
+          recolhidoNotebooks: 0,
+          recolhidoTotal: 0,
+          // Detalhamento: já devolvidos à EMC vs aguardando no galpão
+          devolvidoCpus: 0,
+          devolvidoMonitores: 0,
+          galpaoCpus: 0,
+          galpaoMonitores: 0,
+          // Novos equipamentos expedidos (módulo Expedição de Novos)
+          novosCpus: 0,
+          novosMonitores: 0,
+          novosTotal: 0,
+          // Faltantes (calculado após agregação)
+          faltanteCpus: 0,
+          faltanteMonitores: 0,
+          faltanteTotal: 0,
+          // Indicadores
+          percentualCpu: 0,
+          percentualMonitor: 0,
+          percentualGeral: 0,
+          status: 'pendente' // 'concluida' | 'em_andamento' | 'pendente'
+        });
+      }
+      return secMap.get(key);
+    };
+
+    // 1. Contabilizar CPUs e Monitores PREVISTOS por Secretaria (a partir dos formulários ativos, já sem quarentena)
+    const knownSecretarias = new Set();
+    for (const it of formItems) {
+      const secKey = normalizeSecKey(it.secretaria || 'NÃO INFORMADA');
+      knownSecretarias.add(secKey);
+      const entry = ensureSec(secKey);
+      entry.servidores++;
+
+      if (it.cpu && it.cpu !== '-') {
+        entry.previstoCpus++;
+      }
+      if (it.monitor && it.monitor !== '-') {
+        entry.previstoMonitores++;
+      }
+      if (it.monitorAvulso && it.monitorAvulso !== '-') {
+        entry.previstoMonitores++;
+      }
+      if (it.notebook && it.notebook !== '-') {
+        entry.previstoNotebooks++;
+      }
+    }
+
+    // 2. Contabilizar Recolhidos/Trocados EMC (Galpão + Devolvidos à EMC) por Secretaria e Tipo
+    let confRows = [];
+    try {
+      confRows = db.prepare(`
+        SELECT 
+          COALESCE(NULLIF(TRIM(secretaria_prevista), ''), NULLIF(TRIM(secretaria_coletada), ''), 'NÃO MAPEADA') as sec,
+          UPPER(COALESCE(tipo_equipamento, 'OUTRO')) as tipo,
+          COALESCE(status_etapa, 'aguardando_retirada_emc') as etapa,
+          COUNT(*) as qtd
+        FROM conferencias_galpao
+        GROUP BY sec, tipo, etapa
+      `).all() || [];
+    } catch (e) {
+      console.error('[Relatorio Executivo] Erro conferencias_galpao:', e.message);
+    }
+
+    let naoMapeadosRecolhidos = {
+      cpus: 0,
+      monitores: 0,
+      notebooks: 0,
+      devolvidoCpus: 0,
+      devolvidoMonitores: 0,
+      galpaoCpus: 0,
+      galpaoMonitores: 0,
+      total: 0
+    };
+
+    for (const row of confRows) {
+      const secKey = normalizeSecKey(row.sec);
+      const qtd = Number(row.qtd || 0);
+      const isCpu = row.tipo === 'CPU';
+      const isMon = row.tipo.includes('MONITOR');
+      const isNote = row.tipo === 'NOTEBOOK';
+      const isDevolvido = row.etapa === 'devolvido_emc';
+
+      const isUnmapped =
+        !secKey ||
+        secKey === 'NÃO MAPEADA' ||
+        secKey === 'NAO MAPEADA' ||
+        secKey === 'RECOLHIMENTO EM CAMPO' ||
+        secKey === 'GALPÃO CENTRAL' ||
+        secKey === 'GALPAO CENTRAL' ||
+        secKey === 'NÃO DEFINIDA';
+
+      if (isUnmapped) {
+        if (isCpu) {
+          naoMapeadosRecolhidos.cpus += qtd;
+          if (isDevolvido) naoMapeadosRecolhidos.devolvidoCpus += qtd;
+          else naoMapeadosRecolhidos.galpaoCpus += qtd;
+        } else if (isMon) {
+          naoMapeadosRecolhidos.monitores += qtd;
+          if (isDevolvido) naoMapeadosRecolhidos.devolvidoMonitores += qtd;
+          else naoMapeadosRecolhidos.galpaoMonitores += qtd;
+        } else if (isNote) {
+          naoMapeadosRecolhidos.notebooks += qtd;
+        }
+        naoMapeadosRecolhidos.total += qtd;
+        continue;
+      }
+
+      const entry = ensureSec(secKey);
+      if (isCpu) {
+        entry.recolhidoCpus += qtd;
+        if (isDevolvido) entry.devolvidoCpus += qtd;
+        else entry.galpaoCpus += qtd;
+      } else if (isMon) {
+        entry.recolhidoMonitores += qtd;
+        if (isDevolvido) entry.devolvidoMonitores += qtd;
+        else entry.galpaoMonitores += qtd;
+      } else if (isNote) {
+        entry.recolhidoNotebooks += qtd;
+      }
+    }
+
+    // 3. Contabilizar Novos Equipamentos Expedidos por Secretaria/Localidade
+    let novosRows = [];
+    try {
+      novosRows = db.prepare(`
+        SELECT 
+          TRIM(COALESCE(secretaria, '')) as sec,
+          TRIM(COALESCE(localidade, '')) as loc,
+          UPPER(COALESCE(tipo, 'CPU')) as tipo,
+          COUNT(*) as qtd
+        FROM expedicao_novos
+        GROUP BY sec, loc, tipo
+      `).all() || [];
+    } catch (e) {
+      console.warn('[Relatorio Executivo] expedicao_novos warning:', e.message);
+    }
+
+    const expedicaoPorLocalidadeMap = new Map();
+    let totalNovosGeral = { cpus: 0, monitores: 0, notebooks: 0, total: 0 };
+
+    for (const nr of novosRows) {
+      const qtd = Number(nr.qtd || 0);
+      const isCpu = nr.tipo === 'CPU';
+      const isMon = nr.tipo.includes('MONITOR');
+      const isNote = nr.tipo === 'NOTEBOOK';
+      const locLabel = nr.loc || 'Sem Localidade';
+      const secNorm = normalizeSecKey(nr.sec);
+      const locNorm = normalizeSecKey(nr.loc);
+
+      if (isCpu) totalNovosGeral.cpus += qtd;
+      else if (isMon) totalNovosGeral.monitores += qtd;
+      else if (isNote) totalNovosGeral.notebooks += qtd;
+      totalNovosGeral.total += qtd;
+
+      // Agrupar também por localidade exata de expedição
+      const locKey = locNorm || 'SEM LOCALIDADE';
+      if (!expedicaoPorLocalidadeMap.has(locKey)) {
+        expedicaoPorLocalidadeMap.set(locKey, { localidade: locLabel, secretaria: secNorm || '-', cpus: 0, monitores: 0, total: 0 });
+      }
+      const locObj = expedicaoPorLocalidadeMap.get(locKey);
+      if (isCpu) locObj.cpus += qtd;
+      else if (isMon) locObj.monitores += qtd;
+      locObj.total += qtd;
+
+      // Vincular à secretaria correspondente se secretaria ou localidade bater com a sigla oficial
+      let matchedSec = null;
+      if (secNorm && knownSecretarias.has(secNorm)) {
+        matchedSec = secNorm;
+      } else if (locNorm && knownSecretarias.has(locNorm)) {
+        matchedSec = locNorm;
+      } else {
+        for (const ks of knownSecretarias) {
+          if (ks.length >= 3 && (locNorm === ks || locNorm.startsWith(ks + ' ') || locNorm.includes(' ' + ks))) {
+            matchedSec = ks;
+            break;
+          }
+        }
+      }
+
+      if (matchedSec) {
+        const entry = ensureSec(matchedSec);
+        if (isCpu) entry.novosCpus += qtd;
+        else if (isMon) entry.novosMonitores += qtd;
+        entry.novosTotal += qtd;
+      }
+    }
+
+    // 4. Finalizar cálculos de Trocados Efetivos, Faltantes e Status de cada Secretaria
+    const secretarias = [];
+    const totals = {
+      totalSecretarias: 0,
+      secretariasConcluidas: 0,
+      secretariasEmAndamento: 0,
+      secretariasPendentes: 0,
+      previstoCpus: 0,
+      previstoMonitores: 0,
+      previstoTotal: 0,
+      recolhidoCpus: 0,
+      recolhidoMonitores: 0,
+      recolhidoTotal: 0,
+      trocadoCpus: 0,
+      trocadoMonitores: 0,
+      trocadoTotal: 0,
+      faltanteCpus: 0,
+      faltanteMonitores: 0,
+      faltanteTotal: 0,
+      novosCpus: totalNovosGeral.cpus,
+      novosMonitores: totalNovosGeral.monitores,
+      novosTotal: totalNovosGeral.total
+    };
+
+    for (const entry of secMap.values()) {
+      entry.previstoTotal = entry.previstoCpus + entry.previstoMonitores;
+      entry.recolhidoTotal = entry.recolhidoCpus + entry.recolhidoMonitores;
+
+      // Efetivamente trocados na secretaria = maior valor entre recolhidos EMC e novos expedidos para ela
+      // (cobre tanto secretarias já devolvidas à EMC quanto secretarias que receberam novos recentemente e ainda vão baixar os antigos)
+      entry.trocadoCpus = Math.max(entry.recolhidoCpus, entry.novosCpus);
+      entry.trocadoMonitores = Math.max(entry.recolhidoMonitores, entry.novosMonitores);
+      entry.trocadoTotal = entry.trocadoCpus + entry.trocadoMonitores;
+
+      entry.faltanteCpus = Math.max(0, entry.previstoCpus - entry.trocadoCpus);
+      entry.faltanteMonitores = Math.max(0, entry.previstoMonitores - entry.trocadoMonitores);
+      entry.faltanteTotal = entry.faltanteCpus + entry.faltanteMonitores;
+
+      entry.percentualCpu = entry.previstoCpus > 0 ? Math.min(100, Math.round((entry.trocadoCpus / entry.previstoCpus) * 100)) : (entry.trocadoCpus > 0 ? 100 : 0);
+      entry.percentualMonitor = entry.previstoMonitores > 0 ? Math.min(100, Math.round((entry.trocadoMonitores / entry.previstoMonitores) * 100)) : (entry.trocadoMonitores > 0 ? 100 : 0);
+      entry.percentualGeral = entry.previstoTotal > 0 ? Math.min(100, Math.round((entry.trocadoTotal / entry.previstoTotal) * 100)) : (entry.trocadoTotal > 0 ? 100 : 0);
+
+      if (entry.previstoTotal > 0 && (entry.percentualGeral >= 85 || entry.faltanteTotal === 0)) {
+        entry.status = 'concluida';
+        totals.secretariasConcluidas++;
+      } else if (entry.trocadoTotal > 0) {
+        entry.status = 'em_andamento';
+        totals.secretariasEmAndamento++;
+      } else {
+        entry.status = 'pendente';
+        totals.secretariasPendentes++;
+      }
+
+      totals.totalSecretarias++;
+      totals.previstoCpus += entry.previstoCpus;
+      totals.previstoMonitores += entry.previstoMonitores;
+      totals.previstoTotal += entry.previstoTotal;
+      totals.recolhidoCpus += entry.recolhidoCpus;
+      totals.recolhidoMonitores += entry.recolhidoMonitores;
+      totals.recolhidoTotal += entry.recolhidoTotal;
+      totals.trocadoCpus += entry.trocadoCpus;
+      totals.trocadoMonitores += entry.trocadoMonitores;
+      totals.trocadoTotal += entry.trocadoTotal;
+      totals.faltanteCpus += entry.faltanteCpus;
+      totals.faltanteMonitores += entry.faltanteMonitores;
+      totals.faltanteTotal += entry.faltanteTotal;
+
+      secretarias.push(entry);
+    }
+
+    // Ordenar: Concluídas primeiro (por maior volume), depois Em Andamento, depois Pendentes (por maior volume)
+    const statusOrder = { concluida: 0, em_andamento: 1, pendente: 2 };
+    secretarias.sort((a, b) => {
+      if (statusOrder[a.status] !== statusOrder[b.status]) {
+        return statusOrder[a.status] - statusOrder[b.status];
+      }
+      return b.previstoTotal - a.previstoTotal;
+    });
+
+    // 5. Resumo Oficial do Contrato EMC (4.344 itens totais do contrato para contexto do Secretário)
+    let contratoCpus = 0;
+    let contratoMonitores = 0;
+    let contratoNotebooks = 0;
+    let contratoOutros = 0;
+    for (const c of contractItems) {
+      const t = String(c.tipo_estimado || '').toUpperCase();
+      if (t === 'CPU') contratoCpus++;
+      else if (t === 'MONITOR') contratoMonitores++;
+      else if (t === 'NOTEBOOK') contratoNotebooks++;
+      else contratoOutros++;
+    }
+
+    const totalRecolhidoCpusGlobal = totals.recolhidoCpus + naoMapeadosRecolhidos.cpus;
+    const totalRecolhidoMonitoresGlobal = totals.recolhidoMonitores + naoMapeadosRecolhidos.monitores;
+
+    const contratoResumo = {
+      totalItens: contractItems.length,
+      cpusContratadas: contratoCpus,
+      monitoresContratados: contratoMonitores,
+      notebooksContratados: contratoNotebooks,
+      outrosContratados: contratoOutros,
+      cpusRecolhidasTotal: totalRecolhidoCpusGlobal,
+      monitoresRecolhidosTotal: totalRecolhidoMonitoresGlobal,
+      cpusFaltantesContrato: Math.max(0, contratoCpus - totalRecolhidoCpusGlobal),
+      monitoresFaltantesContrato: Math.max(0, contratoMonitores - totalRecolhidoMonitoresGlobal),
+      percentualCpusContrato: contratoCpus > 0 ? Math.min(100, Math.round((totalRecolhidoCpusGlobal / contratoCpus) * 100)) : 0,
+      percentualMonitoresContrato: contratoMonitores > 0 ? Math.min(100, Math.round((totalRecolhidoMonitoresGlobal / contratoMonitores) * 100)) : 0
+    };
+
+    res.json({
+      success: true,
+      geradoEm: new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
+      totals,
+      contratoResumo,
+      naoMapeadosRecolhidos,
+      expedicoesRecentes: Array.from(expedicaoPorLocalidadeMap.values()).sort((a, b) => b.total - a.total),
+      secretarias
+    });
+  } catch (err) {
+    console.error('Erro em /api/relatorios/executivo-secretarias:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // Health check with DB diagnostics
 app.get('/api/health', (req, res) => {
   let dbStatus = 'unknown';

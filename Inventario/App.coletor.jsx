@@ -702,6 +702,18 @@ export default function App() {
                 </a>
               </li>
 
+              <li className="nav-item">
+                <a
+                  className={`nav-link menu-link ${activeTab === 'relatorio_executivo' ? 'active' : ''}`}
+                  href="#"
+                  onClick={(e) => { e.preventDefault(); handleNav('relatorio_executivo'); }}
+                >
+                  <i className="ri-file-chart-line text-primary"></i>
+                  <span>Relatório Executivo (Imprimir)</span>
+                  <span className="badge badge-pill badge-soft-primary ms-auto">PDF</span>
+                </a>
+              </li>
+
               <li className="menu-title"><span>Auditoria & Baixas</span></li>
 
               <li className="nav-item">
@@ -770,6 +782,7 @@ export default function App() {
                     {activeTab === 'auditoria' && 'Auditoria Contratual & Relatório de Discrepâncias (Fantasmas x Excedentes)'}
                     {activeTab === 'excedentes' && 'Auditoria de Equipamentos Excedentes'}
                     {activeTab === 'secretarias' && 'Balanço Físico por Secretaria'}
+                    {activeTab === 'relatorio_executivo' && 'Relatório Executivo de Substituição — Apresentação Gerencial'}
                     {activeTab === 'romaneios' && 'Romaneios & Termos de Entrega EMC'}
                     {activeTab === 'manutencao' && 'Gestão de Dados & Reset de Conferências'}
                   </h4>
@@ -788,6 +801,7 @@ export default function App() {
                         {activeTab === 'auditoria' && 'Auditoria & Discrepâncias'}
                         {activeTab === 'excedentes' && 'Excedentes'}
                         {activeTab === 'secretarias' && 'Secretarias'}
+                        {activeTab === 'relatorio_executivo' && 'Relatório Executivo'}
                         {activeTab === 'romaneios' && 'Romaneios'}
                         {activeTab === 'manutencao' && 'Manutenção'}
                       </li>
@@ -808,6 +822,7 @@ export default function App() {
             {activeTab === 'auditoria' && <AuditoriaView onNavigate={handleNav} notify={showNotification} />}
             {activeTab === 'excedentes' && <GalpaoConferenciaView onUpdated={fetchStats} notify={showNotification} onNavigate={handleNav} stats={stats} initialStatus="excedente" />}
             {activeTab === 'secretarias' && <SecretariasView stats={stats} onNavigate={handleNav} />}
+            {activeTab === 'relatorio_executivo' && <RelatorioExecutivoView notify={showNotification} />}
             {activeTab === 'romaneios' && <RomaneiosView stats={stats} notify={showNotification} />}
             {activeTab === 'manutencao' && <ManutencaoView stats={stats} onResetDatabase={() => { setResetConfirmWord(''); setShowResetModal(true); }} notify={showNotification} />}
           </div>
@@ -12156,6 +12171,892 @@ function ManutencaoView({ stats, onResetDatabase, notify }) {
                 <i className={`ri-refresh-line me-1 ${clearingCache ? 'ri-spin' : ''}`}></i>
                 {clearingCache ? 'Recarregando Cache...' : 'Recarregar Cache em Memória'}
               </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// MÓDULO: RELATÓRIO EXECUTIVO DE TROCAS POR SECRETARIA (IMPRESSÃO / APRESENTAÇÃO)
+// ==========================================
+function RelatorioExecutivoView({ notify }) {
+  const [report, setReport] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState('todos'); // 'todos' | 'concluida' | 'em_andamento' | 'pendente'
+  const [searchSec, setSearchSec] = useState('');
+  const [incluirContrato, setIncluirContrato] = useState(true);
+  const [incluirExpedicoes, setIncluirExpedicoes] = useState(true);
+  const [observacaoGerencial, setObservacaoGerencial] = useState('');
+  const [responsavelNome, setResponsavelNome] = useState('Superintendência de Tecnologia da Informação (STI)');
+  const [destinatarioNome, setDestinatarioNome] = useState('Secretário Municipal de Administração / Gestão');
+
+  const fetchReport = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/relatorios/executivo-secretarias`);
+      const json = await res.json();
+      if (json.success) {
+        setReport(json);
+      } else if (notify) {
+        notify('error', json.message || 'Erro ao carregar dados do relatório.');
+      }
+    } catch (e) {
+      console.error('Erro ao buscar relatório executivo:', e);
+      if (notify) notify('error', 'Falha de conexão ao carregar o relatório executivo.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchReport();
+  }, []);
+
+  const secretariasFiltradas = useMemo(() => {
+    if (!report || !report.secretarias) return [];
+    return report.secretarias.filter((s) => {
+      if (statusFilter !== 'todos' && s.status !== statusFilter) return false;
+      if (searchSec.trim() && !s.secretaria.toLowerCase().includes(searchSec.trim().toLowerCase())) return false;
+      return true;
+    });
+  }, [report, statusFilter, searchSec]);
+
+  const totalsFiltrados = useMemo(() => {
+    return secretariasFiltradas.reduce(
+      (acc, s) => {
+        acc.previstoCpus += s.previstoCpus;
+        acc.previstoMonitores += s.previstoMonitores;
+        acc.previstoTotal += s.previstoTotal;
+        acc.trocadoCpus += s.trocadoCpus;
+        acc.trocadoMonitores += s.trocadoMonitores;
+        acc.trocadoTotal += s.trocadoTotal;
+        acc.faltanteCpus += s.faltanteCpus;
+        acc.faltanteMonitores += s.faltanteMonitores;
+        acc.faltanteTotal += s.faltanteTotal;
+        acc.devolvidoCpus += s.devolvidoCpus;
+        acc.devolvidoMonitores += s.devolvidoMonitores;
+        acc.galpaoCpus += s.galpaoCpus;
+        acc.galpaoMonitores += s.galpaoMonitores;
+        acc.novosCpus += s.novosCpus;
+        acc.novosMonitores += s.novosMonitores;
+        return acc;
+      },
+      {
+        previstoCpus: 0,
+        previstoMonitores: 0,
+        previstoTotal: 0,
+        trocadoCpus: 0,
+        trocadoMonitores: 0,
+        trocadoTotal: 0,
+        faltanteCpus: 0,
+        faltanteMonitores: 0,
+        faltanteTotal: 0,
+        devolvidoCpus: 0,
+        devolvidoMonitores: 0,
+        galpaoCpus: 0,
+        galpaoMonitores: 0,
+        novosCpus: 0,
+        novosMonitores: 0
+      }
+    );
+  }, [secretariasFiltradas]);
+
+  const statusMeta = (st) => {
+    if (st === 'concluida') return { label: 'Concluída', badgeClass: 'bg-success text-white', printColor: '#059669', printBg: '#d1fae5' };
+    if (st === 'em_andamento') return { label: 'Em Andamento', badgeClass: 'bg-warning text-dark', printColor: '#b45309', printBg: '#fef3c7' };
+    return { label: 'Aguardando Início', badgeClass: 'bg-soft-danger text-danger border border-danger', printColor: '#b91c1c', printBg: '#fee2e2' };
+  };
+
+  const buildPrintableHtml = () => {
+    if (!report) return '';
+    const { totals, contratoResumo, naoMapeadosRecolhidos, expedicoesRecentes, geradoEm } = report;
+    const esc = (str) => String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fmt = (n) => Number(n || 0).toLocaleString('pt-BR');
+
+    const percCpusGeral = totals.previstoCpus > 0 ? Math.min(100, Math.round((totals.trocadoCpus / totals.previstoCpus) * 100)) : 0;
+    const percMonGeral = totals.previstoMonitores > 0 ? Math.min(100, Math.round((totals.trocadoMonitores / totals.previstoMonitores) * 100)) : 0;
+    const percTotalGeral = totals.previstoTotal > 0 ? Math.min(100, Math.round((totals.trocadoTotal / totals.previstoTotal) * 100)) : 0;
+
+    const filterLabel =
+      statusFilter === 'concluida'
+        ? 'Somente Secretarias Concluídas'
+        : statusFilter === 'em_andamento'
+        ? 'Somente Secretarias Em Andamento'
+        : statusFilter === 'pendente'
+        ? 'Somente Secretarias Pendentes (Aguardando Início)'
+        : 'Todas as Secretarias Municipais';
+
+    const rowsHtml = secretariasFiltradas
+      .map((s, idx) => {
+        const meta = statusMeta(s.status);
+        const barColor = s.status === 'concluida' ? '#059669' : s.status === 'em_andamento' ? '#d97706' : '#dc2626';
+        return `
+          <tr>
+            <td style="text-align:center;color:#64748b;font-weight:600;">${idx + 1}</td>
+            <td style="font-weight:700;color:#0f172a;">${esc(s.secretaria)}</td>
+            <td style="text-align:center;">
+              <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:10px;font-weight:700;color:${meta.printColor};background:${meta.printBg};border:1px solid ${meta.printColor}40;">
+                ${meta.label}
+              </span>
+            </td>
+            <td style="text-align:right;font-family:monospace;">${fmt(s.previstoCpus)}</td>
+            <td style="text-align:right;font-family:monospace;font-weight:700;color:#047857;">${fmt(s.trocadoCpus)}</td>
+            <td style="text-align:right;font-family:monospace;font-weight:700;color:${s.faltanteCpus > 0 ? '#dc2626' : '#059669'};">${fmt(s.faltanteCpus)}</td>
+            <td style="text-align:right;font-family:monospace;border-left:2px solid #cbd5e1;">${fmt(s.previstoMonitores)}</td>
+            <td style="text-align:right;font-family:monospace;font-weight:700;color:#0369a1;">${fmt(s.trocadoMonitores)}</td>
+            <td style="text-align:right;font-family:monospace;font-weight:700;color:${s.faltanteMonitores > 0 ? '#dc2626' : '#059669'};">${fmt(s.faltanteMonitores)}</td>
+            <td style="border-left:2px solid #cbd5e1;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <div style="flex:1;height:7px;background:#e2e8f0;border-radius:4px;overflow:hidden;">
+                  <div style="width:${s.percentualGeral}%;height:100%;background:${barColor};"></div>
+                </div>
+                <span style="font-family:monospace;font-size:10px;font-weight:700;color:${barColor};min-width:30px;text-align:right;">${s.percentualGeral}%</span>
+              </div>
+            </td>
+          </tr>`;
+      })
+      .join('');
+
+    const contratoSectionHtml = incluirContrato
+      ? `
+      <div class="section-box" style="margin-top:16px;">
+        <div class="section-title">POSICIONAMENTO GLOBAL DO CONTRATO EMC (BASE OFICIAL: ${fmt(contratoResumo.totalItens)} ATIVOS)</div>
+        <div class="grid-4" style="margin-top:8px;">
+          <div class="mini-card">
+            <div class="mini-label">CPUs NO CONTRATO EMC</div>
+            <div class="mini-val">${fmt(contratoResumo.cpusContratadas)}</div>
+            <div class="mini-sub">Recolhidas: <strong>${fmt(contratoResumo.cpusRecolhidasTotal)}</strong> (${contratoResumo.percentualCpusContrato}%)</div>
+          </div>
+          <div class="mini-card">
+            <div class="mini-label">CPUs RESTANTES NO CONTRATO</div>
+            <div class="mini-val" style="color:#dc2626;">${fmt(contratoResumo.cpusFaltantesContrato)}</div>
+            <div class="mini-sub">Saldo global a desmobilizar</div>
+          </div>
+          <div class="mini-card">
+            <div class="mini-label">MONITORES NO CONTRATO EMC</div>
+            <div class="mini-val">${fmt(contratoResumo.monitoresContratados)}</div>
+            <div class="mini-sub">Recolhidos: <strong>${fmt(contratoResumo.monitoresRecolhidosTotal)}</strong> (${contratoResumo.percentualMonitoresContrato}%)</div>
+          </div>
+          <div class="mini-card">
+            <div class="mini-label">MONITORES RESTANTES NO CONTRATO</div>
+            <div class="mini-val" style="color:#dc2626;">${fmt(contratoResumo.monitoresFaltantesContrato)}</div>
+            <div class="mini-sub">Saldo global a desmobilizar</div>
+          </div>
+        </div>
+        ${
+          naoMapeadosRecolhidos && naoMapeadosRecolhidos.total > 0
+            ? `<div style="margin-top:8px;font-size:10.5px;color:#475569;background:#f8fafc;padding:6px 10px;border-radius:4px;border-left:3px solid #64748b;">
+                <strong>Nota de Conciliação:</strong> Além das secretarias mapeadas na tabela acima, constam <strong>${fmt(naoMapeadosRecolhidos.total)} equipamentos EMC já recolhidos/devolvidos</strong> sem vínculo prévio de secretaria no formulário (${fmt(naoMapeadosRecolhidos.cpus)} CPUs e ${fmt(naoMapeadosRecolhidos.monitores)} Monitores), já devidamente contabilizados no saldo global do contrato.
+              </div>`
+            : ''
+        }
+      </div>`
+      : '';
+
+    const expedicoesSectionHtml =
+      incluirExpedicoes && expedicoesRecentes && expedicoesRecentes.length > 0
+        ? `
+      <div class="section-box" style="margin-top:14px;">
+        <div class="section-title">EXPEDIÇÃO DE EQUIPAMENTOS NOVOS MUNICIPAIS POR LOCALIDADE (${fmt(totals.novosTotal)} EQUIPAMENTOS EXPEDIDOS)</div>
+        <table class="sub-table" style="margin-top:6px;">
+          <thead>
+            <tr>
+              <th style="text-align:left;">Localidade / Secretaria de Destino</th>
+              <th style="text-align:right;width:110px;">CPUs Novas</th>
+              <th style="text-align:right;width:130px;">Monitores Novos</th>
+              <th style="text-align:right;width:110px;">Total Expedido</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${expedicoesRecentes
+              .map(
+                (ex) => `
+              <tr>
+                <td style="font-weight:600;">${esc(ex.localidade)}</td>
+                <td style="text-align:right;font-family:monospace;">${fmt(ex.cpus)}</td>
+                <td style="text-align:right;font-family:monospace;">${fmt(ex.monitores)}</td>
+                <td style="text-align:right;font-family:monospace;font-weight:700;">${fmt(ex.total)}</td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>`
+        : '';
+
+    const obsHtml = observacaoGerencial.trim()
+      ? `
+      <div class="section-box" style="margin-top:14px;background:#fffbeb;border-color:#fde68a;">
+        <div class="section-title" style="color:#92400e;">OBSERVAÇÕES E ENCAMINHAMENTOS GERENCIAIS</div>
+        <p style="margin:6px 0 0;font-size:11.5px;color:#1e293b;white-space:pre-line;line-height:1.45;">${esc(observacaoGerencial.trim())}</p>
+      </div>`
+      : '';
+
+    return `<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Relatório Executivo — Substituição de Equipamentos por Secretaria</title>
+  <style>
+    @page { size: A4 landscape; margin: 12mm 12mm 12mm 12mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 16px; background: #fff; font-size: 11px; }
+    .doc-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #1e3a5f; padding-bottom: 10px; margin-bottom: 14px; }
+    .brand-title { font-size: 17px; font-weight: 800; color: #1e3a5f; letter-spacing: 0.3px; margin: 0; text-transform: uppercase; }
+    .brand-sub { font-size: 11.5px; color: #475569; margin: 2px 0 0; font-weight: 600; }
+    .doc-meta { text-align: right; font-size: 10.5px; color: #334155; line-height: 1.5; }
+    .doc-badge { display: inline-block; background: #1e3a5f; color: #fff; font-weight: 700; font-size: 10px; padding: 3px 9px; border-radius: 4px; letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: 4px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+    .kpi-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; border-top: 4px solid #1e3a5f; }
+    .kpi-label { font-size: 9.5px; font-weight: 700; text-transform: uppercase; color: #475569; letter-spacing: 0.4px; }
+    .kpi-value { font-size: 20px; font-weight: 800; color: #0f172a; margin: 4px 0 2px; font-family: monospace; }
+    .kpi-detail { font-size: 10px; color: #475569; }
+    .section-box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; page-break-inside: avoid; }
+    .section-title { font-size: 10.5px; font-weight: 800; color: #1e3a5f; letter-spacing: 0.4px; text-transform: uppercase; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10.5px; }
+    th { background: #1e3a5f; color: #fff; font-weight: 700; padding: 6px 7px; border: 1px solid #1e3a5f; font-size: 9.5px; text-transform: uppercase; }
+    th.sub-th { background: #334155; font-size: 9px; padding: 4px 7px; border-color: #475569; }
+    td { padding: 5px 7px; border-bottom: 1px solid #e2e8f0; }
+    tbody tr:nth-child(even) { background: #f8fafc; }
+    tfoot td { background: #e2e8f0; font-weight: 800; color: #0f172a; border-top: 2px solid #1e3a5f; padding: 7px; font-size: 11px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .mini-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; background: #fff; }
+    .mini-label { font-size: 9px; font-weight: 700; color: #64748b; text-transform: uppercase; }
+    .mini-val { font-size: 16px; font-weight: 800; font-family: monospace; color: #0f172a; margin: 2px 0; }
+    .mini-sub { font-size: 9.5px; color: #475569; }
+    .sub-table th { background: #334155; border-color: #334155; font-size: 9.5px; padding: 5px 8px; }
+    .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 26px; page-break-inside: avoid; }
+    .sig-box { text-align: center; padding-top: 8px; border-top: 1px solid #334155; font-size: 10.5px; color: #334155; }
+    .doc-footer { margin-top: 14px; padding-top: 6px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; font-size: 9.5px; color: #64748b; }
+    .no-print-bar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px; padding: 8px 12px; background: #f1f5f9; border-radius: 6px; }
+    .btn-print { background: #1e3a5f; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; font-weight: 700; cursor: pointer; font-size: 12px; }
+    @media print {
+      body { padding: 0; }
+      .no-print-bar { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="no-print-bar">
+    <button class="btn-print" onclick="window.print()">🖨️ Imprimir / Salvar em PDF</button>
+  </div>
+
+  <div class="doc-header">
+    <div>
+      <h1 class="brand-title">Prefeitura Municipal de Contagem</h1>
+      <p class="brand-sub">Superintendência de Tecnologia da Informação (STI) • Relatório Executivo de Substituição de Parque</p>
+    </div>
+    <div class="doc-meta">
+      <div class="doc-badge">Relatório Gerencial — Secretarias</div><br/>
+      <strong>Emissão:</strong> ${esc(geradoEm)}<br/>
+      <strong>Escopo:</strong> ${esc(filterLabel)}
+    </div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-card" style="border-top-color:#059669;">
+      <div class="kpi-label">Secretarias Atendidas</div>
+      <div class="kpi-value" style="color:#059669;">${totals.secretariasConcluidas} <span style="font-size:12px;color:#64748b;">concluídas</span></div>
+      <div class="kpi-detail"><strong>${totals.secretariasEmAndamento}</strong> em andamento • <strong>${totals.secretariasPendentes}</strong> aguardando (de ${totals.totalSecretarias})</div>
+    </div>
+    <div class="kpi-card" style="border-top-color:#1d4ed8;">
+      <div class="kpi-label">CPUs — Trocadas vs. Faltantes</div>
+      <div class="kpi-value" style="color:#1d4ed8;">${fmt(totals.trocadoCpus)} <span style="font-size:12px;color:#64748b;">/ ${fmt(totals.previstoCpus)}</span></div>
+      <div class="kpi-detail">Faltam <strong style="color:#dc2626;">${fmt(totals.faltanteCpus)} CPUs</strong> • Avanço: <strong>${percCpusGeral}%</strong></div>
+    </div>
+    <div class="kpi-card" style="border-top-color:#0284c7;">
+      <div class="kpi-label">Monitores — Trocados vs. Faltantes</div>
+      <div class="kpi-value" style="color:#0284c7;">${fmt(totals.trocadoMonitores)} <span style="font-size:12px;color:#64748b;">/ ${fmt(totals.previstoMonitores)}</span></div>
+      <div class="kpi-detail">Faltam <strong style="color:#dc2626;">${fmt(totals.faltanteMonitores)} Monitores</strong> • Avanço: <strong>${percMonGeral}%</strong></div>
+    </div>
+    <div class="kpi-card" style="border-top-color:#dc2626;">
+      <div class="kpi-label">Saldo Total Pendente nas Secretarias</div>
+      <div class="kpi-value" style="color:#dc2626;">${fmt(totals.faltanteTotal)} <span style="font-size:12px;color:#64748b;">itens</span></div>
+      <div class="kpi-detail">Trocados: <strong>${fmt(totals.trocadoTotal)}</strong> (${percTotalGeral}%) de ${fmt(totals.previstoTotal)} previstos</div>
+    </div>
+  </div>
+
+  <div class="section-title" style="margin-bottom:4px;">DETALHAMENTO POR SECRETARIA — CPUs E MONITORES TROCADOS X FALTANTES</div>
+  <table>
+    <thead>
+      <tr>
+        <th rowspan="2" style="width:32px;text-align:center;">#</th>
+        <th rowspan="2" style="text-align:left;">Secretaria Municipal</th>
+        <th rowspan="2" style="width:115px;text-align:center;">Situação</th>
+        <th colspan="3" style="text-align:center;">CPUs (Computadores)</th>
+        <th colspan="3" style="text-align:center;border-left:2px solid #94a3b8;">Monitores</th>
+        <th rowspan="2" style="width:125px;text-align:center;border-left:2px solid #94a3b8;">Progresso</th>
+      </tr>
+      <tr>
+        <th class="sub-th" style="text-align:right;width:68px;">Previstas</th>
+        <th class="sub-th" style="text-align:right;width:72px;">Trocadas</th>
+        <th class="sub-th" style="text-align:right;width:68px;">Faltam</th>
+        <th class="sub-th" style="text-align:right;width:68px;border-left:2px solid #94a3b8;">Previstos</th>
+        <th class="sub-th" style="text-align:right;width:72px;">Trocados</th>
+        <th class="sub-th" style="text-align:right;width:68px;">Faltam</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="3">TOTAL (${secretariasFiltradas.length} SECRETARIAS LISTADAS)</td>
+        <td style="text-align:right;font-family:monospace;">${fmt(totalsFiltrados.previstoCpus)}</td>
+        <td style="text-align:right;font-family:monospace;color:#047857;">${fmt(totalsFiltrados.trocadoCpus)}</td>
+        <td style="text-align:right;font-family:monospace;color:#dc2626;">${fmt(totalsFiltrados.faltanteCpus)}</td>
+        <td style="text-align:right;font-family:monospace;border-left:2px solid #94a3b8;">${fmt(totalsFiltrados.previstoMonitores)}</td>
+        <td style="text-align:right;font-family:monospace;color:#0369a1;">${fmt(totalsFiltrados.trocadoMonitores)}</td>
+        <td style="text-align:right;font-family:monospace;color:#dc2626;">${fmt(totalsFiltrados.faltanteMonitores)}</td>
+        <td style="text-align:right;font-family:monospace;border-left:2px solid #94a3b8;">
+          ${totalsFiltrados.previstoTotal > 0 ? Math.min(100, Math.round((totalsFiltrados.trocadoTotal / totalsFiltrados.previstoTotal) * 100)) : 0}%
+        </td>
+      </tr>
+    </tfoot>
+  </table>
+
+  ${contratoSectionHtml}
+  ${expedicoesSectionHtml}
+  ${obsHtml}
+
+  <div class="signatures">
+    <div class="sig-box">
+      <strong>${esc(responsavelNome)}</strong><br/>
+      Responsável Técnico pela Emissão
+    </div>
+    <div class="sig-box">
+      <strong>${esc(destinatarioNome)}</strong><br/>
+      Ciência / Recebimento
+    </div>
+  </div>
+
+  <div class="doc-footer">
+    <span>Sistema de Gestão e Substituição de Parque de TI — Prefeitura Municipal de Contagem</span>
+    <span>Documento gerado automaticamente em tempo real • ${esc(geradoEm)}</span>
+  </div>
+</body>
+</html>`;
+  };
+
+  const handlePrintExecutiveReport = () => {
+    if (!report) return;
+    const html = buildPrintableHtml();
+    const printWin = window.open('', '_blank', 'width=1180,height=820');
+    if (!printWin) {
+      if (notify) notify('warning', 'Bloqueio de pop-up detectado. Permita janelas pop-up ou use o botão "Baixar Relatório HTML".');
+      return;
+    }
+    printWin.document.open();
+    printWin.document.write(html);
+    printWin.document.close();
+    printWin.focus();
+    setTimeout(() => {
+      try { printWin.print(); } catch (e) {}
+    }, 350);
+  };
+
+  const handleDownloadHtmlReport = () => {
+    if (!report) return;
+    const html = buildPrintableHtml();
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Relatorio_Executivo_Secretarias_${new Date().toISOString().slice(0, 10)}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    if (notify) notify('success', 'Relatório HTML pronto para impressão baixado com sucesso!');
+  };
+
+  const handleExportCsvReport = () => {
+    if (!secretariasFiltradas.length) return;
+    const headers = [
+      'Secretaria',
+      'Situação',
+      'CPUs Previstas',
+      'CPUs Trocadas',
+      'CPUs Faltam',
+      'Monitores Previstos',
+      'Monitores Trocados',
+      'Monitores Faltam',
+      'Total Previsto',
+      'Total Trocado',
+      'Total Faltante',
+      'Avanço (%)'
+    ];
+    const rows = secretariasFiltradas.map((s) => [
+      s.secretaria,
+      statusMeta(s.status).label,
+      s.previstoCpus,
+      s.trocadoCpus,
+      s.faltanteCpus,
+      s.previstoMonitores,
+      s.trocadoMonitores,
+      s.faltanteMonitores,
+      s.previstoTotal,
+      s.trocadoTotal,
+      s.faltanteTotal,
+      `${s.percentualGeral}%`
+    ]);
+    exportToCsv(`Relatorio_Executivo_Secretarias_${new Date().toISOString().slice(0, 10)}`, headers, rows);
+    if (notify) notify('success', 'Planilha CSV do Relatório Executivo exportada!');
+  };
+
+  if (loading) {
+    return (
+      <div className="card shadow-sm border-0">
+        <div className="card-body py-5 text-center">
+          <div className="spinner-border text-primary mb-2" role="status"></div>
+          <p className="text-muted mb-0">Compilando relatório gerencial das secretarias...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!report) {
+    return (
+      <div className="alert alert-danger d-flex align-items-center justify-content-between">
+        <span>Não foi possível carregar os dados do relatório executivo.</span>
+        <button type="button" className="btn btn-sm btn-danger" onClick={fetchReport}>Tentar Novamente</button>
+      </div>
+    );
+  }
+
+  const { totals, contratoResumo, naoMapeadosRecolhidos, expedicoesRecentes } = report;
+  const percCpus = totals.previstoCpus > 0 ? Math.min(100, Math.round((totals.trocadoCpus / totals.previstoCpus) * 100)) : 0;
+  const percMon = totals.previstoMonitores > 0 ? Math.min(100, Math.round((totals.trocadoMonitores / totals.previstoMonitores) * 100)) : 0;
+  const percGeral = totals.previstoTotal > 0 ? Math.min(100, Math.round((totals.trocadoTotal / totals.previstoTotal) * 100)) : 0;
+
+  return (
+    <div className="d-flex flex-column gap-3 pb-5 mb-4">
+      {/* 1. CABEÇALHO EXECUTIVO COM AÇÕES DE IMPRESSÃO */}
+      <div className="card shadow-sm border-0 mb-0" style={{ background: 'linear-gradient(135deg, #16243d 0%, #243b61 100%)', color: '#fff' }}>
+        <div className="card-body p-3 p-md-4">
+          <div className="row align-items-center g-3">
+            <div className="col-lg-7">
+              <div className="d-flex align-items-center gap-2 mb-1">
+                <span className="badge bg-info text-dark fw-bold fs-11 text-uppercase">Relatório Oficial • Apresentação</span>
+                <span className="fs-11 text-white-50 font-monospace">Atualizado: {report.geradoEm}</span>
+              </div>
+              <h4 className="text-white fw-bold mb-1 fs-20">
+                Relatório Executivo de Substituição por Secretaria
+              </h4>
+              <p className="text-white-50 mb-0 fs-13">
+                Consolidado gerencial de secretarias atendidas, quantitativo de <strong>CPUs</strong> e <strong>Monitores</strong> já trocados e saldo pendente para apresentação à diretoria e ao Secretário.
+              </p>
+            </div>
+            <div className="col-lg-5 d-flex flex-wrap justify-content-lg-end gap-2">
+              <button
+                type="button"
+                className="btn btn-light text-dark fw-bold px-3 py-2 shadow-sm d-flex align-items-center gap-2"
+                onClick={handlePrintExecutiveReport}
+              >
+                <i className="ri-printer-line fs-18 text-primary"></i>
+                <span>Imprimir / Gerar PDF (A4)</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline-light fw-semibold px-3 py-2 d-flex align-items-center gap-1"
+                onClick={handleDownloadHtmlReport}
+                title="Baixar arquivo HTML pronto para enviar por e-mail ou imprimir"
+              >
+                <i className="ri-download-2-line fs-16"></i>
+                <span>Baixar HTML</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-success fw-semibold px-3 py-2 d-flex align-items-center gap-1"
+                onClick={handleExportCsvReport}
+                title="Exportar tabela para Excel"
+              >
+                <i className="ri-file-excel-2-line fs-16"></i>
+                <span>Excel</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-soft-light btn-icon"
+                onClick={fetchReport}
+                title="Atualizar números em tempo real"
+              >
+                <i className="ri-refresh-line fs-16"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. KPI CARDS EXECUTIVOS (CPUs, MONITORES, SECRETARIAS, SALDO) */}
+      <div className="row g-3">
+        <div className="col-xl-3 col-md-6">
+          <div className="card card-animate border shadow-sm h-100 mb-0">
+            <div className="card-body p-3">
+              <div className="d-flex justify-content-between align-items-start">
+                <div>
+                  <p className="text-uppercase fw-bold text-muted fs-11 mb-1">Secretarias Concluídas</p>
+                  <h3 className="fw-bold text-success mb-1 font-monospace">
+                    {totals.secretariasConcluidas} <span className="fs-14 text-muted fw-normal">/ {totals.totalSecretarias}</span>
+                  </h3>
+                </div>
+                <div className="avatar-sm rounded bg-soft-success text-success d-flex align-items-center justify-content-center fs-20">
+                  <i className="ri-building-2-line"></i>
+                </div>
+              </div>
+              <div className="d-flex gap-2 mt-2 fs-11 flex-wrap">
+                <span className="badge bg-soft-warning text-warning">{totals.secretariasEmAndamento} em andamento</span>
+                <span className="badge bg-soft-danger text-danger">{totals.secretariasPendentes} aguardando</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="col-xl-3 col-md-6">
+          <div className="card card-animate border shadow-sm h-100 mb-0">
+            <div className="card-body p-3">
+              <div className="d-flex justify-content-between align-items-start">
+                <div>
+                  <p className="text-uppercase fw-bold text-muted fs-11 mb-1">CPUs (Trocadas x Faltam)</p>
+                  <h3 className="fw-bold text-primary mb-1 font-monospace">
+                    {totals.trocadoCpus.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">/ {totals.previstoCpus.toLocaleString('pt-BR')}</span>
+                  </h3>
+                </div>
+                <div className="avatar-sm rounded bg-soft-primary text-primary d-flex align-items-center justify-content-center fs-20">
+                  <i className="ri-computer-line"></i>
+                </div>
+              </div>
+              <div className="progress progress-sm mt-2 mb-1" style={{ height: '6px' }}>
+                <div className="progress-bar bg-primary" style={{ width: `${percCpus}%` }}></div>
+              </div>
+              <div className="d-flex justify-content-between fs-11">
+                <span className="text-danger fw-bold">Faltam: {totals.faltanteCpus.toLocaleString('pt-BR')} CPUs</span>
+                <span className="fw-bold text-primary font-monospace">{percCpus}%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="col-xl-3 col-md-6">
+          <div className="card card-animate border shadow-sm h-100 mb-0">
+            <div className="card-body p-3">
+              <div className="d-flex justify-content-between align-items-start">
+                <div>
+                  <p className="text-uppercase fw-bold text-muted fs-11 mb-1">Monitores (Trocados x Faltam)</p>
+                  <h3 className="fw-bold text-info mb-1 font-monospace">
+                    {totals.trocadoMonitores.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">/ {totals.previstoMonitores.toLocaleString('pt-BR')}</span>
+                  </h3>
+                </div>
+                <div className="avatar-sm rounded bg-soft-info text-info d-flex align-items-center justify-content-center fs-20">
+                  <i className="ri-tv-2-line"></i>
+                </div>
+              </div>
+              <div className="progress progress-sm mt-2 mb-1" style={{ height: '6px' }}>
+                <div className="progress-bar bg-info" style={{ width: `${percMon}%` }}></div>
+              </div>
+              <div className="d-flex justify-content-between fs-11">
+                <span className="text-danger fw-bold">Faltam: {totals.faltanteMonitores.toLocaleString('pt-BR')} Mon.</span>
+                <span className="fw-bold text-info font-monospace">{percMon}%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="col-xl-3 col-md-6">
+          <div className="card card-animate border shadow-sm h-100 mb-0">
+            <div className="card-body p-3">
+              <div className="d-flex justify-content-between align-items-start">
+                <div>
+                  <p className="text-uppercase fw-bold text-muted fs-11 mb-1">Saldo Total Pendente</p>
+                  <h3 className="fw-bold text-danger mb-1 font-monospace">
+                    {totals.faltanteTotal.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">itens</span>
+                  </h3>
+                </div>
+                <div className="avatar-sm rounded bg-soft-danger text-danger d-flex align-items-center justify-content-center fs-20">
+                  <i className="ri-pie-chart-2-line"></i>
+                </div>
+              </div>
+              <div className="progress progress-sm mt-2 mb-1" style={{ height: '6px' }}>
+                <div className="progress-bar bg-success" style={{ width: `${percGeral}%` }}></div>
+              </div>
+              <div className="d-flex justify-content-between fs-11">
+                <span className="text-success fw-bold">Trocados: {totals.trocadoTotal.toLocaleString('pt-BR')}</span>
+                <span className="fw-bold text-success font-monospace">{percGeral}% geral</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. BARRA DE CONFIGURAÇÃO DE IMPRESSÃO E FILTROS */}
+      <div className="card shadow-sm border mb-0">
+        <div className="card-header bg-light py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
+          <div className="btn-group btn-group-sm flex-wrap" role="group">
+            <button
+              type="button"
+              className={`btn ${statusFilter === 'todos' ? 'btn-primary fw-bold' : 'btn-outline-secondary'}`}
+              onClick={() => setStatusFilter('todos')}
+            >
+              Todas ({totals.totalSecretarias})
+            </button>
+            <button
+              type="button"
+              className={`btn ${statusFilter === 'concluida' ? 'btn-success fw-bold' : 'btn-outline-success'}`}
+              onClick={() => setStatusFilter('concluida')}
+            >
+              ✓ Concluídas ({totals.secretariasConcluidas})
+            </button>
+            <button
+              type="button"
+              className={`btn ${statusFilter === 'em_andamento' ? 'btn-warning fw-bold text-dark' : 'btn-outline-warning'}`}
+              onClick={() => setStatusFilter('em_andamento')}
+            >
+              ⏳ Em Andamento ({totals.secretariasEmAndamento})
+            </button>
+            <button
+              type="button"
+              className={`btn ${statusFilter === 'pendente' ? 'btn-danger fw-bold' : 'btn-outline-danger'}`}
+              onClick={() => setStatusFilter('pendente')}
+            >
+              ○ Aguardando ({totals.secretariasPendentes})
+            </button>
+          </div>
+
+          <div className="d-flex align-items-center gap-2 flex-wrap">
+            <div className="input-group input-group-sm" style={{ width: '210px' }}>
+              <span className="input-group-text bg-white border-end-0">
+                <i className="ri-search-line text-muted"></i>
+              </span>
+              <input
+                type="text"
+                className="form-control border-start-0"
+                placeholder="Filtrar secretaria..."
+                value={searchSec}
+                onChange={(e) => setSearchSec(e.target.value)}
+              />
+            </div>
+            <div className="form-check form-switch mb-0 fs-12">
+              <input
+                className="form-check-input"
+                type="checkbox"
+                id="chkIncluirContrato"
+                checked={incluirContrato}
+                onChange={(e) => setIncluirContrato(e.target.checked)}
+              />
+              <label className="form-check-label" htmlFor="chkIncluirContrato">Resumo Contrato EMC</label>
+            </div>
+            <div className="form-check form-switch mb-0 fs-12">
+              <input
+                className="form-check-input"
+                type="checkbox"
+                id="chkIncluirExp"
+                checked={incluirExpedicoes}
+                onChange={(e) => setIncluirExpedicoes(e.target.checked)}
+              />
+              <label className="form-check-label" htmlFor="chkIncluirExp">Novos Expedidos</label>
+            </div>
+          </div>
+        </div>
+
+        {/* TABELA PRINCIPAL POR SECRETARIA (CPUs E MONITORES) */}
+        <div className="card-body p-0">
+          <div className="table-responsive">
+            <table className="table table-hover table-striped align-middle mb-0">
+              <thead className="table-light text-uppercase fs-11 fw-bold">
+                <tr>
+                  <th rowSpan="2" className="text-center align-middle" style={{ width: '40px' }}>#</th>
+                  <th rowSpan="2" className="align-middle">Secretaria Municipal</th>
+                  <th rowSpan="2" className="text-center align-middle" style={{ width: '135px' }}>Situação</th>
+                  <th colSpan="3" className="text-center bg-soft-primary text-primary border-start">💻 CPUs</th>
+                  <th colSpan="3" className="text-center bg-soft-info text-info border-start">🖥️ Monitores</th>
+                  <th rowSpan="2" className="text-center align-middle border-start" style={{ width: '145px' }}>Progresso</th>
+                </tr>
+                <tr className="fs-10">
+                  <th className="text-end border-start">Previstas</th>
+                  <th className="text-end text-success">Trocadas</th>
+                  <th className="text-end text-danger">Faltam</th>
+                  <th className="text-end border-start">Previstos</th>
+                  <th className="text-end text-info">Trocados</th>
+                  <th className="text-end text-danger">Faltam</th>
+                </tr>
+              </thead>
+              <tbody>
+                {secretariasFiltradas.length === 0 ? (
+                  <tr>
+                    <td colSpan="10" className="text-center py-4 text-muted">
+                      Nenhuma secretaria encontrada com o filtro atual.
+                    </td>
+                  </tr>
+                ) : (
+                  secretariasFiltradas.map((s, idx) => {
+                    const meta = statusMeta(s.status);
+                    return (
+                      <tr key={s.secretaria}>
+                        <td className="text-center text-muted font-monospace fs-11">{idx + 1}</td>
+                        <td>
+                          <div className="fw-bold text-body fs-13">{s.secretaria}</div>
+                          {(s.galpaoCpus + s.galpaoMonitores > 0 || s.novosTotal > 0) && (
+                            <div className="fs-10 text-muted">
+                              {s.novosTotal > 0 && <span className="me-2 text-success">↑ {s.novosTotal} novos expedidos</span>}
+                              {s.galpaoCpus + s.galpaoMonitores > 0 && <span className="text-warning">• {s.galpaoCpus + s.galpaoMonitores} no galpão</span>}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-center">
+                          <span className={`badge rounded-pill fs-11 px-2 py-1 ${meta.badgeClass}`}>
+                            {meta.label}
+                          </span>
+                        </td>
+                        <td className="text-end font-monospace border-start">{s.previstoCpus.toLocaleString('pt-BR')}</td>
+                        <td className="text-end font-monospace fw-bold text-success">{s.trocadoCpus.toLocaleString('pt-BR')}</td>
+                        <td className={`text-end font-monospace fw-bold ${s.faltanteCpus > 0 ? 'text-danger' : 'text-success'}`}>
+                          {s.faltanteCpus.toLocaleString('pt-BR')}
+                        </td>
+                        <td className="text-end font-monospace border-start">{s.previstoMonitores.toLocaleString('pt-BR')}</td>
+                        <td className="text-end font-monospace fw-bold text-info">{s.trocadoMonitores.toLocaleString('pt-BR')}</td>
+                        <td className={`text-end font-monospace fw-bold ${s.faltanteMonitores > 0 ? 'text-danger' : 'text-success'}`}>
+                          {s.faltanteMonitores.toLocaleString('pt-BR')}
+                        </td>
+                        <td className="border-start">
+                          <div className="d-flex align-items-center gap-2">
+                            <div className="progress flex-grow-1" style={{ height: '7px' }}>
+                              <div
+                                className={`progress-bar ${s.status === 'concluida' ? 'bg-success' : s.status === 'em_andamento' ? 'bg-warning' : 'bg-danger'}`}
+                                style={{ width: `${s.percentualGeral}%` }}
+                              ></div>
+                            </div>
+                            <span className="font-monospace fs-11 fw-bold" style={{ minWidth: '34px', textAlign: 'right' }}>
+                              {s.percentualGeral}%
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              {secretariasFiltradas.length > 0 && (
+                <tfoot className="table-light fw-bold border-top border-2">
+                  <tr>
+                    <td colSpan="3" className="text-uppercase fs-12">
+                      Total Consolidado ({secretariasFiltradas.length} secretarias)
+                    </td>
+                    <td className="text-end font-monospace border-start">{totalsFiltrados.previstoCpus.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-success">{totalsFiltrados.trocadoCpus.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-danger">{totalsFiltrados.faltanteCpus.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace border-start">{totalsFiltrados.previstoMonitores.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-info">{totalsFiltrados.trocadoMonitores.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-danger">{totalsFiltrados.faltanteMonitores.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace border-start">
+                      {totalsFiltrados.previstoTotal > 0 ? Math.min(100, Math.round((totalsFiltrados.trocadoTotal / totalsFiltrados.previstoTotal) * 100)) : 0}%
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. QUADRO DE CONTRATO EMC GLOBAL & EXPEDIÇÕES DE NOVOS */}
+      <div className="row g-3">
+        {incluirContrato && (
+          <div className="col-lg-7">
+            <div className="card shadow-sm border h-100 mb-0">
+              <div className="card-header bg-light py-2 px-3">
+                <h6 className="card-title mb-0 fs-13 fw-bold">
+                  <i className="ri-file-shield-2-line text-primary me-1"></i>
+                  Saldo Global do Contrato EMC ({contratoResumo.totalItens.toLocaleString('pt-BR')} ativos contratados)
+                </h6>
+              </div>
+              <div className="card-body p-3">
+                <div className="row g-2 text-center mb-3">
+                  <div className="col-6 col-sm-3">
+                    <div className="p-2 border rounded bg-light">
+                      <div className="fs-10 text-muted fw-bold text-uppercase">CPUs Contrato</div>
+                      <div className="fs-16 fw-bold font-monospace">{contratoResumo.cpusContratadas.toLocaleString('pt-BR')}</div>
+                      <div className="fs-10 text-success fw-semibold">Recolh.: {contratoResumo.cpusRecolhidasTotal.toLocaleString('pt-BR')}</div>
+                    </div>
+                  </div>
+                  <div className="col-6 col-sm-3">
+                    <div className="p-2 border rounded bg-soft-danger">
+                      <div className="fs-10 text-danger fw-bold text-uppercase">Faltam CPUs</div>
+                      <div className="fs-16 fw-bold font-monospace text-danger">{contratoResumo.cpusFaltantesContrato.toLocaleString('pt-BR')}</div>
+                      <div className="fs-10 text-muted">{contratoResumo.percentualCpusContrato}% baixado</div>
+                    </div>
+                  </div>
+                  <div className="col-6 col-sm-3">
+                    <div className="p-2 border rounded bg-light">
+                      <div className="fs-10 text-muted fw-bold text-uppercase">Mon. Contrato</div>
+                      <div className="fs-16 fw-bold font-monospace">{contratoResumo.monitoresContratados.toLocaleString('pt-BR')}</div>
+                      <div className="fs-10 text-info fw-semibold">Recolh.: {contratoResumo.monitoresRecolhidosTotal.toLocaleString('pt-BR')}</div>
+                    </div>
+                  </div>
+                  <div className="col-6 col-sm-3">
+                    <div className="p-2 border rounded bg-soft-danger">
+                      <div className="fs-10 text-danger fw-bold text-uppercase">Faltam Mon.</div>
+                      <div className="fs-16 fw-bold font-monospace text-danger">{contratoResumo.monitoresFaltantesContrato.toLocaleString('pt-BR')}</div>
+                      <div className="fs-10 text-muted">{contratoResumo.percentualMonitoresContrato}% baixado</div>
+                    </div>
+                  </div>
+                </div>
+                {naoMapeadosRecolhidos && naoMapeadosRecolhidos.total > 0 && (
+                  <div className="alert alert-secondary py-2 px-3 fs-11 mb-0">
+                    <i className="ri-information-line me-1"></i>
+                    <strong>Conciliação:</strong> Constam também <strong>{naoMapeadosRecolhidos.total.toLocaleString('pt-BR')} equipamentos já recolhidos/devolvidos</strong> ({naoMapeadosRecolhidos.cpus} CPUs e {naoMapeadosRecolhidos.monitores} Monitores) sem secretaria vinculada no formulário original — já descontados do saldo global acima.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className={incluirContrato ? 'col-lg-5' : 'col-12'}>
+          <div className="card shadow-sm border h-100 mb-0">
+            <div className="card-header bg-light py-2 px-3">
+              <h6 className="card-title mb-0 fs-13 fw-bold">
+                <i className="ri-edit-box-line text-success me-1"></i>
+                Personalizar Impressão para o Secretário
+              </h6>
+            </div>
+            <div className="card-body p-3 d-flex flex-column gap-2">
+              <div className="row g-2">
+                <div className="col-sm-6">
+                  <label className="form-label fs-11 fw-bold text-muted mb-1">Emitido por (Assinatura 1):</label>
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    value={responsavelNome}
+                    onChange={(e) => setResponsavelNome(e.target.value)}
+                  />
+                </div>
+                <div className="col-sm-6">
+                  <label className="form-label fs-11 fw-bold text-muted mb-1">Apresentado para (Assinatura 2):</label>
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    value={destinatarioNome}
+                    onChange={(e) => setDestinatarioNome(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="form-label fs-11 fw-bold text-muted mb-1">Observações / Notas Gerenciais (opcional — sai impresso no relatório):</label>
+                <textarea
+                  className="form-control form-control-sm"
+                  rows="2"
+                  placeholder="Ex: Próxima etapa prevista para SEAD e SEFAZ na próxima semana..."
+                  value={observacaoGerencial}
+                  onChange={(e) => setObservacaoGerencial(e.target.value)}
+                ></textarea>
+              </div>
+              {incluirExpedicoes && expedicoesRecentes && expedicoesRecentes.length > 0 && (
+                <div className="fs-11 text-muted border-top pt-2 mt-1">
+                  <strong>Novos Expedidos incluídos:</strong> {totals.novosCpus} CPUs e {totals.novosMonitores} Monitores em {expedicoesRecentes.length} localidade(s).
+                </div>
+              )}
             </div>
           </div>
         </div>
