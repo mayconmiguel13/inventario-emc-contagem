@@ -3825,12 +3825,20 @@ app.delete('/api/novos/:id', async (req, res) => {
 // ==========================================
 app.get('/api/relatorios/executivo-secretarias', (req, res) => {
   try {
-    const { contractItems } = getLookupMaps();
+    const { contractItems, contractByItem, contractBySerie } = getLookupMaps();
     const compiledEq = getCompiledEquipamentos();
     const formItems = compiledEq.items || [];
 
-    const isCollected = (st) => st === 'no_galpao' || st === 'devolvido_emc';
     const normalizeSecKey = (s) => String(s || '').trim().toUpperCase();
+    const belongsToEmcContract = (rawVal) => {
+      if (!rawVal || rawVal === '-') return false;
+      const clean = cleanAssetCode(String(rawVal)).toUpperCase();
+      if (!clean) return false;
+      if (contractByItem.has(clean) || contractBySerie.has(clean)) return true;
+      if (clean.length === 5 && contractByItem.has('1' + clean)) return true;
+      if (clean.length === 6 && clean.startsWith('1') && contractByItem.has(clean.substring(1))) return true;
+      return false;
+    };
 
     const secMap = new Map();
     const ensureSec = (secName) => {
@@ -3839,11 +3847,14 @@ app.get('/api/relatorios/executivo-secretarias', (req, res) => {
         secMap.set(key, {
           secretaria: key,
           servidores: 0,
-          // Previsto no Formulário (ativos reais, sem quarentena)
+          // Previsto EMC no Formulário (somente ativos confirmados no contrato oficial da EMC)
           previstoCpus: 0,
           previstoMonitores: 0,
           previstoNotebooks: 0,
           previstoTotal: 0,
+          // Referência bruta declarada no formulário (incluindo eventuais máquinas fora do contrato)
+          formTotalCpus: 0,
+          formTotalMonitores: 0,
           // Trocados / Recolhidos EMC (Galpão + Devolvidos à EMC)
           recolhidoCpus: 0,
           recolhidoMonitores: 0,
@@ -3872,7 +3883,7 @@ app.get('/api/relatorios/executivo-secretarias', (req, res) => {
       return secMap.get(key);
     };
 
-    // 1. Contabilizar CPUs e Monitores PREVISTOS por Secretaria (a partir dos formulários ativos, já sem quarentena)
+    // 1. Contabilizar CPUs e Monitores PREVISTOS EMC por Secretaria (cruzamento Formulário x Contrato EMC)
     const knownSecretarias = new Set();
     for (const it of formItems) {
       const secKey = normalizeSecKey(it.secretaria || 'NÃO INFORMADA');
@@ -3881,16 +3892,19 @@ app.get('/api/relatorios/executivo-secretarias', (req, res) => {
       entry.servidores++;
 
       if (it.cpu && it.cpu !== '-') {
-        entry.previstoCpus++;
+        entry.formTotalCpus++;
+        if (belongsToEmcContract(it.cpu)) entry.previstoCpus++;
       }
       if (it.monitor && it.monitor !== '-') {
-        entry.previstoMonitores++;
+        entry.formTotalMonitores++;
+        if (belongsToEmcContract(it.monitor)) entry.previstoMonitores++;
       }
       if (it.monitorAvulso && it.monitorAvulso !== '-') {
-        entry.previstoMonitores++;
+        entry.formTotalMonitores++;
+        if (belongsToEmcContract(it.monitorAvulso)) entry.previstoMonitores++;
       }
       if (it.notebook && it.notebook !== '-') {
-        entry.previstoNotebooks++;
+        if (belongsToEmcContract(it.notebook)) entry.previstoNotebooks++;
       }
     }
 
