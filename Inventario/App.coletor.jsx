@@ -12192,6 +12192,14 @@ function RelatorioExecutivoView({ notify }) {
   const [observacaoGerencial, setObservacaoGerencial] = useState('');
   const [responsavelNome, setResponsavelNome] = useState('Superintendência de Tecnologia da Informação (STI)');
   const [destinatarioNome, setDestinatarioNome] = useState('Secretário Municipal de Administração / Gestão');
+  const [selectedSecs, setSelectedSecs] = useState(() => {
+    try {
+      const saved = localStorage.getItem('relatorio_exec_selected_secs');
+      return saved ? JSON.parse(saved) : null;
+    } catch (e) {
+      return null;
+    }
+  });
 
   const fetchReport = async () => {
     setLoading(true);
@@ -12200,6 +12208,14 @@ function RelatorioExecutivoView({ notify }) {
       const json = await res.json();
       if (json.success) {
         setReport(json);
+        setSelectedSecs((prev) => {
+          const allNames = (json.secretarias || []).map((s) => s.secretaria);
+          if (Array.isArray(prev)) {
+            const valid = prev.filter((name) => allNames.includes(name));
+            return valid;
+          }
+          return allNames;
+        });
       } else if (notify) {
         notify('error', json.message || 'Erro ao carregar dados do relatório.');
       }
@@ -12215,6 +12231,52 @@ function RelatorioExecutivoView({ notify }) {
     fetchReport();
   }, []);
 
+  useEffect(() => {
+    if (Array.isArray(selectedSecs)) {
+      try {
+        localStorage.setItem('relatorio_exec_selected_secs', JSON.stringify(selectedSecs));
+      } catch (e) {}
+    }
+  }, [selectedSecs]);
+
+  const selectedSet = useMemo(() => new Set(Array.isArray(selectedSecs) ? selectedSecs : []), [selectedSecs]);
+
+  const toggleSec = (secName) => {
+    setSelectedSecs((prev) => {
+      const curr = Array.isArray(prev) ? prev : [];
+      if (curr.includes(secName)) return curr.filter((n) => n !== secName);
+      return [...curr, secName];
+    });
+  };
+
+  const handleSelectAllVisible = () => {
+    const visibleNames = secretariasFiltradas.map((s) => s.secretaria);
+    setSelectedSecs((prev) => {
+      const set = new Set(Array.isArray(prev) ? prev : []);
+      const allVisChecked = visibleNames.length > 0 && visibleNames.every((n) => set.has(n));
+      if (allVisChecked) {
+        visibleNames.forEach((n) => set.delete(n));
+      } else {
+        visibleNames.forEach((n) => set.add(n));
+      }
+      return Array.from(set);
+    });
+  };
+
+  const handleSelectAllSecs = () => {
+    if (!report?.secretarias) return;
+    setSelectedSecs(report.secretarias.map((s) => s.secretaria));
+  };
+
+  const handleClearAllSecs = () => {
+    setSelectedSecs([]);
+  };
+
+  const handleSelectOnlyActiveSecs = () => {
+    if (!report?.secretarias) return;
+    setSelectedSecs(report.secretarias.filter((s) => s.trocadoTotal > 0).map((s) => s.secretaria));
+  };
+
   const secretariasFiltradas = useMemo(() => {
     if (!report || !report.secretarias) return [];
     return report.secretarias.filter((s) => {
@@ -12224,9 +12286,22 @@ function RelatorioExecutivoView({ notify }) {
     });
   }, [report, statusFilter, searchSec]);
 
-  const totalsFiltrados = useMemo(() => {
-    return secretariasFiltradas.reduce(
+  // Secretarias que efetivamente entrarão no relatório (filtradas + ticadas)
+  const secretariasNoRelatorio = useMemo(() => {
+    return secretariasFiltradas.filter((s) => selectedSet.has(s.secretaria));
+  }, [secretariasFiltradas, selectedSet]);
+
+  const allVisibleSelected = useMemo(() => {
+    return secretariasFiltradas.length > 0 && secretariasFiltradas.every((s) => selectedSet.has(s.secretaria));
+  }, [secretariasFiltradas, selectedSet]);
+
+  const totalsSelecionadas = useMemo(() => {
+    return secretariasNoRelatorio.reduce(
       (acc, s) => {
+        acc.totalSecretarias++;
+        if (s.status === 'concluida') acc.secretariasConcluidas++;
+        else if (s.status === 'em_andamento') acc.secretariasEmAndamento++;
+        else acc.secretariasPendentes++;
         acc.previstoCpus += s.previstoCpus;
         acc.previstoMonitores += s.previstoMonitores;
         acc.previstoTotal += s.previstoTotal;
@@ -12245,6 +12320,10 @@ function RelatorioExecutivoView({ notify }) {
         return acc;
       },
       {
+        totalSecretarias: 0,
+        secretariasConcluidas: 0,
+        secretariasEmAndamento: 0,
+        secretariasPendentes: 0,
         previstoCpus: 0,
         previstoMonitores: 0,
         previstoTotal: 0,
@@ -12262,7 +12341,7 @@ function RelatorioExecutivoView({ notify }) {
         novosMonitores: 0
       }
     );
-  }, [secretariasFiltradas]);
+  }, [secretariasNoRelatorio]);
 
   const statusMeta = (st) => {
     if (st === 'concluida') return { label: 'Concluída', badgeClass: 'bg-success text-white', printColor: '#059669', printBg: '#d1fae5' };
@@ -12273,23 +12352,20 @@ function RelatorioExecutivoView({ notify }) {
   const buildPrintableHtml = () => {
     if (!report) return '';
     const { totals, contratoResumo, naoMapeadosRecolhidos, expedicoesRecentes, geradoEm } = report;
+    const activeTotals = totalsSelecionadas;
     const esc = (str) => String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const fmt = (n) => Number(n || 0).toLocaleString('pt-BR');
 
-    const percCpusGeral = totals.previstoCpus > 0 ? Math.min(100, Math.round((totals.trocadoCpus / totals.previstoCpus) * 100)) : 0;
-    const percMonGeral = totals.previstoMonitores > 0 ? Math.min(100, Math.round((totals.trocadoMonitores / totals.previstoMonitores) * 100)) : 0;
-    const percTotalGeral = totals.previstoTotal > 0 ? Math.min(100, Math.round((totals.trocadoTotal / totals.previstoTotal) * 100)) : 0;
+    const percCpusGeral = activeTotals.previstoCpus > 0 ? Math.min(100, Math.round((activeTotals.trocadoCpus / activeTotals.previstoCpus) * 100)) : 0;
+    const percMonGeral = activeTotals.previstoMonitores > 0 ? Math.min(100, Math.round((activeTotals.trocadoMonitores / activeTotals.previstoMonitores) * 100)) : 0;
+    const percTotalGeral = activeTotals.previstoTotal > 0 ? Math.min(100, Math.round((activeTotals.trocadoTotal / activeTotals.previstoTotal) * 100)) : 0;
 
     const filterLabel =
-      statusFilter === 'concluida'
-        ? 'Somente Secretarias Concluídas'
-        : statusFilter === 'em_andamento'
-        ? 'Somente Secretarias Em Andamento'
-        : statusFilter === 'pendente'
-        ? 'Somente Secretarias Pendentes (Aguardando Início)'
-        : 'Todas as Secretarias Municipais';
+      secretariasNoRelatorio.length === (report.secretarias || []).length
+        ? 'Todas as Secretarias Municipais'
+        : `${secretariasNoRelatorio.length} Secretaria(s) Selecionada(s) no Escopo de Troca`;
 
-    const rowsHtml = secretariasFiltradas
+    const rowsHtml = secretariasNoRelatorio
       .map((s, idx) => {
         const meta = statusMeta(s.status);
         const barColor = s.status === 'concluida' ? '#059669' : s.status === 'em_andamento' ? '#d97706' : '#dc2626';
@@ -12458,24 +12534,24 @@ function RelatorioExecutivoView({ notify }) {
 
   <div class="kpi-grid">
     <div class="kpi-card" style="border-top-color:#059669;">
-      <div class="kpi-label">Secretarias Atendidas</div>
-      <div class="kpi-value" style="color:#059669;">${totals.secretariasConcluidas} <span style="font-size:12px;color:#64748b;">concluídas</span></div>
-      <div class="kpi-detail"><strong>${totals.secretariasEmAndamento}</strong> em andamento • <strong>${totals.secretariasPendentes}</strong> aguardando (de ${totals.totalSecretarias})</div>
+      <div class="kpi-label">Secretarias no Escopo</div>
+      <div class="kpi-value" style="color:#059669;">${activeTotals.secretariasConcluidas} <span style="font-size:12px;color:#64748b;">concluídas</span></div>
+      <div class="kpi-detail"><strong>${activeTotals.secretariasEmAndamento}</strong> em andamento • <strong>${activeTotals.secretariasPendentes}</strong> aguardando (de ${activeTotals.totalSecretarias} selecionadas)</div>
     </div>
     <div class="kpi-card" style="border-top-color:#1d4ed8;">
       <div class="kpi-label">CPUs — Trocadas vs. Faltantes</div>
-      <div class="kpi-value" style="color:#1d4ed8;">${fmt(totals.trocadoCpus)} <span style="font-size:12px;color:#64748b;">/ ${fmt(totals.previstoCpus)}</span></div>
-      <div class="kpi-detail">Faltam <strong style="color:#dc2626;">${fmt(totals.faltanteCpus)} CPUs</strong> • Avanço: <strong>${percCpusGeral}%</strong></div>
+      <div class="kpi-value" style="color:#1d4ed8;">${fmt(activeTotals.trocadoCpus)} <span style="font-size:12px;color:#64748b;">/ ${fmt(activeTotals.previstoCpus)}</span></div>
+      <div class="kpi-detail">Faltam <strong style="color:#dc2626;">${fmt(activeTotals.faltanteCpus)} CPUs</strong> • Avanço: <strong>${percCpusGeral}%</strong></div>
     </div>
     <div class="kpi-card" style="border-top-color:#0284c7;">
       <div class="kpi-label">Monitores — Trocados vs. Faltantes</div>
-      <div class="kpi-value" style="color:#0284c7;">${fmt(totals.trocadoMonitores)} <span style="font-size:12px;color:#64748b;">/ ${fmt(totals.previstoMonitores)}</span></div>
-      <div class="kpi-detail">Faltam <strong style="color:#dc2626;">${fmt(totals.faltanteMonitores)} Monitores</strong> • Avanço: <strong>${percMonGeral}%</strong></div>
+      <div class="kpi-value" style="color:#0284c7;">${fmt(activeTotals.trocadoMonitores)} <span style="font-size:12px;color:#64748b;">/ ${fmt(activeTotals.previstoMonitores)}</span></div>
+      <div class="kpi-detail">Faltam <strong style="color:#dc2626;">${fmt(activeTotals.faltanteMonitores)} Monitores</strong> • Avanço: <strong>${percMonGeral}%</strong></div>
     </div>
     <div class="kpi-card" style="border-top-color:#dc2626;">
-      <div class="kpi-label">Saldo Total Pendente nas Secretarias</div>
-      <div class="kpi-value" style="color:#dc2626;">${fmt(totals.faltanteTotal)} <span style="font-size:12px;color:#64748b;">itens</span></div>
-      <div class="kpi-detail">Trocados: <strong>${fmt(totals.trocadoTotal)}</strong> (${percTotalGeral}%) de ${fmt(totals.previstoTotal)} previstos</div>
+      <div class="kpi-label">Saldo Total Pendente no Escopo</div>
+      <div class="kpi-value" style="color:#dc2626;">${fmt(activeTotals.faltanteTotal)} <span style="font-size:12px;color:#64748b;">itens</span></div>
+      <div class="kpi-detail">Trocados: <strong>${fmt(activeTotals.trocadoTotal)}</strong> (${percTotalGeral}%) de ${fmt(activeTotals.previstoTotal)} previstos</div>
     </div>
   </div>
 
@@ -12504,15 +12580,15 @@ function RelatorioExecutivoView({ notify }) {
     </tbody>
     <tfoot>
       <tr>
-        <td colspan="3">TOTAL (${secretariasFiltradas.length} SECRETARIAS LISTADAS)</td>
-        <td style="text-align:right;font-family:monospace;">${fmt(totalsFiltrados.previstoCpus)}</td>
-        <td style="text-align:right;font-family:monospace;color:#047857;">${fmt(totalsFiltrados.trocadoCpus)}</td>
-        <td style="text-align:right;font-family:monospace;color:#dc2626;">${fmt(totalsFiltrados.faltanteCpus)}</td>
-        <td style="text-align:right;font-family:monospace;border-left:2px solid #94a3b8;">${fmt(totalsFiltrados.previstoMonitores)}</td>
-        <td style="text-align:right;font-family:monospace;color:#0369a1;">${fmt(totalsFiltrados.trocadoMonitores)}</td>
-        <td style="text-align:right;font-family:monospace;color:#dc2626;">${fmt(totalsFiltrados.faltanteMonitores)}</td>
+        <td colspan="3">TOTAL (${secretariasNoRelatorio.length} SECRETARIAS SELECIONADAS)</td>
+        <td style="text-align:right;font-family:monospace;">${fmt(activeTotals.previstoCpus)}</td>
+        <td style="text-align:right;font-family:monospace;color:#047857;">${fmt(activeTotals.trocadoCpus)}</td>
+        <td style="text-align:right;font-family:monospace;color:#dc2626;">${fmt(activeTotals.faltanteCpus)}</td>
+        <td style="text-align:right;font-family:monospace;border-left:2px solid #94a3b8;">${fmt(activeTotals.previstoMonitores)}</td>
+        <td style="text-align:right;font-family:monospace;color:#0369a1;">${fmt(activeTotals.trocadoMonitores)}</td>
+        <td style="text-align:right;font-family:monospace;color:#dc2626;">${fmt(activeTotals.faltanteMonitores)}</td>
         <td style="text-align:right;font-family:monospace;border-left:2px solid #94a3b8;">
-          ${totalsFiltrados.previstoTotal > 0 ? Math.min(100, Math.round((totalsFiltrados.trocadoTotal / totalsFiltrados.previstoTotal) * 100)) : 0}%
+          ${activeTotals.previstoTotal > 0 ? Math.min(100, Math.round((activeTotals.trocadoTotal / activeTotals.previstoTotal) * 100)) : 0}%
         </td>
       </tr>
     </tfoot>
@@ -12543,6 +12619,10 @@ function RelatorioExecutivoView({ notify }) {
 
   const handlePrintExecutiveReport = () => {
     if (!report) return;
+    if (secretariasNoRelatorio.length === 0) {
+      if (notify) notify('warning', 'Selecione pelo menos uma secretaria para gerar o relatório.');
+      return;
+    }
     const html = buildPrintableHtml();
     const printWin = window.open('', '_blank', 'width=1180,height=820');
     if (!printWin) {
@@ -12560,6 +12640,10 @@ function RelatorioExecutivoView({ notify }) {
 
   const handleDownloadHtmlReport = () => {
     if (!report) return;
+    if (secretariasNoRelatorio.length === 0) {
+      if (notify) notify('warning', 'Selecione pelo menos uma secretaria para baixar o relatório.');
+      return;
+    }
     const html = buildPrintableHtml();
     const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -12574,7 +12658,10 @@ function RelatorioExecutivoView({ notify }) {
   };
 
   const handleExportCsvReport = () => {
-    if (!secretariasFiltradas.length) return;
+    if (!secretariasNoRelatorio.length) {
+      if (notify) notify('warning', 'Selecione pelo menos uma secretaria para exportar.');
+      return;
+    }
     const headers = [
       'Secretaria',
       'Situação',
@@ -12589,7 +12676,7 @@ function RelatorioExecutivoView({ notify }) {
       'Total Faltante',
       'Avanço (%)'
     ];
-    const rows = secretariasFiltradas.map((s) => [
+    const rows = secretariasNoRelatorio.map((s) => [
       s.secretaria,
       statusMeta(s.status).label,
       s.previstoCpus,
@@ -12628,9 +12715,9 @@ function RelatorioExecutivoView({ notify }) {
   }
 
   const { totals, contratoResumo, naoMapeadosRecolhidos, expedicoesRecentes } = report;
-  const percCpus = totals.previstoCpus > 0 ? Math.min(100, Math.round((totals.trocadoCpus / totals.previstoCpus) * 100)) : 0;
-  const percMon = totals.previstoMonitores > 0 ? Math.min(100, Math.round((totals.trocadoMonitores / totals.previstoMonitores) * 100)) : 0;
-  const percGeral = totals.previstoTotal > 0 ? Math.min(100, Math.round((totals.trocadoTotal / totals.previstoTotal) * 100)) : 0;
+  const percCpus = totalsSelecionadas.previstoCpus > 0 ? Math.min(100, Math.round((totalsSelecionadas.trocadoCpus / totalsSelecionadas.previstoCpus) * 100)) : 0;
+  const percMon = totalsSelecionadas.previstoMonitores > 0 ? Math.min(100, Math.round((totalsSelecionadas.trocadoMonitores / totalsSelecionadas.previstoMonitores) * 100)) : 0;
+  const percGeral = totalsSelecionadas.previstoTotal > 0 ? Math.min(100, Math.round((totalsSelecionadas.trocadoTotal / totalsSelecionadas.previstoTotal) * 100)) : 0;
 
   return (
     <div className="d-flex flex-column gap-3 pb-5 mb-4">
@@ -12654,10 +12741,11 @@ function RelatorioExecutivoView({ notify }) {
               <button
                 type="button"
                 className="btn btn-light text-dark fw-bold px-3 py-2 shadow-sm d-flex align-items-center gap-2"
+                disabled={secretariasNoRelatorio.length === 0}
                 onClick={handlePrintExecutiveReport}
               >
                 <i className="ri-printer-line fs-18 text-primary"></i>
-                <span>Imprimir / Gerar PDF (A4)</span>
+                <span>Imprimir / PDF ({secretariasNoRelatorio.length})</span>
               </button>
               <button
                 type="button"
@@ -12690,25 +12778,26 @@ function RelatorioExecutivoView({ notify }) {
         </div>
       </div>
 
-      {/* 2. KPI CARDS EXECUTIVOS (CPUs, MONITORES, SECRETARIAS, SALDO) */}
+      {/* 2. KPI CARDS EXECUTIVOS (CALCULADOS SOMENTE COM AS SECRETARIAS TICADAS) */}
       <div className="row g-3">
         <div className="col-xl-3 col-md-6">
           <div className="card card-animate border shadow-sm h-100 mb-0">
             <div className="card-body p-3">
               <div className="d-flex justify-content-between align-items-start">
                 <div>
-                  <p className="text-uppercase fw-bold text-muted fs-11 mb-1">Secretarias Concluídas</p>
+                  <p className="text-uppercase fw-bold text-muted fs-11 mb-1">Secretarias Selecionadas</p>
                   <h3 className="fw-bold text-success mb-1 font-monospace">
-                    {totals.secretariasConcluidas} <span className="fs-14 text-muted fw-normal">/ {totals.totalSecretarias}</span>
+                    {totalsSelecionadas.totalSecretarias} <span className="fs-14 text-muted fw-normal">/ {totals.totalSecretarias}</span>
                   </h3>
                 </div>
                 <div className="avatar-sm rounded bg-soft-success text-success d-flex align-items-center justify-content-center fs-20">
                   <i className="ri-building-2-line"></i>
                 </div>
               </div>
-              <div className="d-flex gap-2 mt-2 fs-11 flex-wrap">
-                <span className="badge bg-soft-warning text-warning">{totals.secretariasEmAndamento} em andamento</span>
-                <span className="badge bg-soft-danger text-danger">{totals.secretariasPendentes} aguardando</span>
+              <div className="d-flex gap-1 mt-2 fs-11 flex-wrap">
+                <span className="badge bg-soft-success text-success">{totalsSelecionadas.secretariasConcluidas} concl.</span>
+                <span className="badge bg-soft-warning text-warning">{totalsSelecionadas.secretariasEmAndamento} andam.</span>
+                <span className="badge bg-soft-danger text-danger">{totalsSelecionadas.secretariasPendentes} aguard.</span>
               </div>
             </div>
           </div>
@@ -12721,7 +12810,7 @@ function RelatorioExecutivoView({ notify }) {
                 <div>
                   <p className="text-uppercase fw-bold text-muted fs-11 mb-1">CPUs (Trocadas x Faltam)</p>
                   <h3 className="fw-bold text-primary mb-1 font-monospace">
-                    {totals.trocadoCpus.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">/ {totals.previstoCpus.toLocaleString('pt-BR')}</span>
+                    {totalsSelecionadas.trocadoCpus.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">/ {totalsSelecionadas.previstoCpus.toLocaleString('pt-BR')}</span>
                   </h3>
                 </div>
                 <div className="avatar-sm rounded bg-soft-primary text-primary d-flex align-items-center justify-content-center fs-20">
@@ -12732,7 +12821,7 @@ function RelatorioExecutivoView({ notify }) {
                 <div className="progress-bar bg-primary" style={{ width: `${percCpus}%` }}></div>
               </div>
               <div className="d-flex justify-content-between fs-11">
-                <span className="text-danger fw-bold">Faltam: {totals.faltanteCpus.toLocaleString('pt-BR')} CPUs</span>
+                <span className="text-danger fw-bold">Faltam: {totalsSelecionadas.faltanteCpus.toLocaleString('pt-BR')} CPUs</span>
                 <span className="fw-bold text-primary font-monospace">{percCpus}%</span>
               </div>
             </div>
@@ -12746,7 +12835,7 @@ function RelatorioExecutivoView({ notify }) {
                 <div>
                   <p className="text-uppercase fw-bold text-muted fs-11 mb-1">Monitores (Trocados x Faltam)</p>
                   <h3 className="fw-bold text-info mb-1 font-monospace">
-                    {totals.trocadoMonitores.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">/ {totals.previstoMonitores.toLocaleString('pt-BR')}</span>
+                    {totalsSelecionadas.trocadoMonitores.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">/ {totalsSelecionadas.previstoMonitores.toLocaleString('pt-BR')}</span>
                   </h3>
                 </div>
                 <div className="avatar-sm rounded bg-soft-info text-info d-flex align-items-center justify-content-center fs-20">
@@ -12757,7 +12846,7 @@ function RelatorioExecutivoView({ notify }) {
                 <div className="progress-bar bg-info" style={{ width: `${percMon}%` }}></div>
               </div>
               <div className="d-flex justify-content-between fs-11">
-                <span className="text-danger fw-bold">Faltam: {totals.faltanteMonitores.toLocaleString('pt-BR')} Mon.</span>
+                <span className="text-danger fw-bold">Faltam: {totalsSelecionadas.faltanteMonitores.toLocaleString('pt-BR')} Mon.</span>
                 <span className="fw-bold text-info font-monospace">{percMon}%</span>
               </div>
             </div>
@@ -12771,7 +12860,7 @@ function RelatorioExecutivoView({ notify }) {
                 <div>
                   <p className="text-uppercase fw-bold text-muted fs-11 mb-1">Saldo Total Pendente</p>
                   <h3 className="fw-bold text-danger mb-1 font-monospace">
-                    {totals.faltanteTotal.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">itens</span>
+                    {totalsSelecionadas.faltanteTotal.toLocaleString('pt-BR')} <span className="fs-14 text-muted fw-normal">itens</span>
                   </h3>
                 </div>
                 <div className="avatar-sm rounded bg-soft-danger text-danger d-flex align-items-center justify-content-center fs-20">
@@ -12782,7 +12871,7 @@ function RelatorioExecutivoView({ notify }) {
                 <div className="progress-bar bg-success" style={{ width: `${percGeral}%` }}></div>
               </div>
               <div className="d-flex justify-content-between fs-11">
-                <span className="text-success fw-bold">Trocados: {totals.trocadoTotal.toLocaleString('pt-BR')}</span>
+                <span className="text-success fw-bold">Trocados: {totalsSelecionadas.trocadoTotal.toLocaleString('pt-BR')}</span>
                 <span className="fw-bold text-success font-monospace">{percGeral}% geral</span>
               </div>
             </div>
@@ -12860,13 +12949,50 @@ function RelatorioExecutivoView({ notify }) {
           </div>
         </div>
 
+        {/* BARRA DE SELEÇÃO DE SECRETARIAS QUE ENTRAM NO RELATÓRIO */}
+        <div className="px-3 py-2 bg-soft-primary border-bottom d-flex flex-wrap align-items-center justify-content-between gap-2">
+          <div className="d-flex align-items-center gap-2 fs-12">
+            <i className="ri-checkbox-multiple-line text-primary fs-16"></i>
+            <span>
+              <strong>Tique abaixo as secretarias que entram no relatório:</strong>{' '}
+              <span className="badge bg-primary text-white font-monospace ms-1">
+                {secretariasNoRelatorio.length} de {secretariasFiltradas.length} marcada(s)
+              </span>
+              <span className="text-muted ms-2 d-none d-md-inline">
+                (Secretarias desmarcadas ficam fora dos totais e da impressão)
+              </span>
+            </span>
+          </div>
+          <div className="d-flex flex-wrap gap-1">
+            <button type="button" className="btn btn-outline-primary btn-sm py-0 px-2 fs-11 fw-semibold" onClick={handleSelectAllSecs}>
+              Marcar Todas
+            </button>
+            <button type="button" className="btn btn-outline-success btn-sm py-0 px-2 fs-11 fw-semibold" onClick={handleSelectOnlyActiveSecs}>
+              Apenas Já Iniciadas
+            </button>
+            <button type="button" className="btn btn-outline-secondary btn-sm py-0 px-2 fs-11" onClick={handleClearAllSecs}>
+              Desmarcar Todas
+            </button>
+          </div>
+        </div>
+
         {/* TABELA PRINCIPAL POR SECRETARIA (CPUs E MONITORES) */}
         <div className="card-body p-0">
           <div className="table-responsive">
             <table className="table table-hover table-striped align-middle mb-0">
               <thead className="table-light text-uppercase fs-11 fw-bold">
                 <tr>
-                  <th rowSpan="2" className="text-center align-middle" style={{ width: '40px' }}>#</th>
+                  <th rowSpan="2" className="text-center align-middle" style={{ width: '44px' }}>
+                    <input
+                      type="checkbox"
+                      className="form-check-input"
+                      style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                      checked={allVisibleSelected}
+                      onChange={handleSelectAllVisible}
+                      title="Marcar/desmarcar todas as secretarias visíveis"
+                    />
+                  </th>
+                  <th rowSpan="2" className="text-center align-middle" style={{ width: '36px' }}>#</th>
                   <th rowSpan="2" className="align-middle">Secretaria Municipal</th>
                   <th rowSpan="2" className="text-center align-middle" style={{ width: '135px' }}>Situação</th>
                   <th colSpan="3" className="text-center bg-soft-primary text-primary border-start">💻 CPUs</th>
@@ -12885,18 +13011,36 @@ function RelatorioExecutivoView({ notify }) {
               <tbody>
                 {secretariasFiltradas.length === 0 ? (
                   <tr>
-                    <td colSpan="10" className="text-center py-4 text-muted">
+                    <td colSpan="11" className="text-center py-4 text-muted">
                       Nenhuma secretaria encontrada com o filtro atual.
                     </td>
                   </tr>
                 ) : (
                   secretariasFiltradas.map((s, idx) => {
                     const meta = statusMeta(s.status);
+                    const isChecked = selectedSet.has(s.secretaria);
                     return (
-                      <tr key={s.secretaria}>
+                      <tr
+                        key={s.secretaria}
+                        onClick={() => toggleSec(s.secretaria)}
+                        style={{ cursor: 'pointer', opacity: isChecked ? 1 : 0.45, transition: 'opacity 0.15s' }}
+                        className={isChecked ? '' : 'table-light'}
+                      >
+                        <td className="text-center" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            className="form-check-input"
+                            style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                            checked={isChecked}
+                            onChange={() => toggleSec(s.secretaria)}
+                          />
+                        </td>
                         <td className="text-center text-muted font-monospace fs-11">{idx + 1}</td>
                         <td>
-                          <div className="fw-bold text-body fs-13">{s.secretaria}</div>
+                          <div className="d-flex align-items-center gap-2">
+                            <span className="fw-bold text-body fs-13">{s.secretaria}</span>
+                            {!isChecked && <span className="badge bg-secondary-subtle text-muted fs-10">Fora do relatório</span>}
+                          </div>
                           {(s.galpaoCpus + s.galpaoMonitores > 0 || s.novosTotal > 0) && (
                             <div className="fs-10 text-muted">
                               {s.novosTotal > 0 && <span className="me-2 text-success">↑ {s.novosTotal} novos expedidos</span>}
@@ -12940,17 +13084,17 @@ function RelatorioExecutivoView({ notify }) {
               {secretariasFiltradas.length > 0 && (
                 <tfoot className="table-light fw-bold border-top border-2">
                   <tr>
-                    <td colSpan="3" className="text-uppercase fs-12">
-                      Total Consolidado ({secretariasFiltradas.length} secretarias)
+                    <td colSpan="4" className="text-uppercase fs-12">
+                      Total Consolidado ({totalsSelecionadas.totalSecretarias} selecionadas)
                     </td>
-                    <td className="text-end font-monospace border-start">{totalsFiltrados.previstoCpus.toLocaleString('pt-BR')}</td>
-                    <td className="text-end font-monospace text-success">{totalsFiltrados.trocadoCpus.toLocaleString('pt-BR')}</td>
-                    <td className="text-end font-monospace text-danger">{totalsFiltrados.faltanteCpus.toLocaleString('pt-BR')}</td>
-                    <td className="text-end font-monospace border-start">{totalsFiltrados.previstoMonitores.toLocaleString('pt-BR')}</td>
-                    <td className="text-end font-monospace text-info">{totalsFiltrados.trocadoMonitores.toLocaleString('pt-BR')}</td>
-                    <td className="text-end font-monospace text-danger">{totalsFiltrados.faltanteMonitores.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace border-start">{totalsSelecionadas.previstoCpus.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-success">{totalsSelecionadas.trocadoCpus.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-danger">{totalsSelecionadas.faltanteCpus.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace border-start">{totalsSelecionadas.previstoMonitores.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-info">{totalsSelecionadas.trocadoMonitores.toLocaleString('pt-BR')}</td>
+                    <td className="text-end font-monospace text-danger">{totalsSelecionadas.faltanteMonitores.toLocaleString('pt-BR')}</td>
                     <td className="text-end font-monospace border-start">
-                      {totalsFiltrados.previstoTotal > 0 ? Math.min(100, Math.round((totalsFiltrados.trocadoTotal / totalsFiltrados.previstoTotal) * 100)) : 0}%
+                      {totalsSelecionadas.previstoTotal > 0 ? Math.min(100, Math.round((totalsSelecionadas.trocadoTotal / totalsSelecionadas.previstoTotal) * 100)) : 0}%
                     </td>
                   </tr>
                 </tfoot>

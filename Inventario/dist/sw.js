@@ -1,5 +1,5 @@
-// Service Worker - Coletor Inventário PWA v4.2
-const CACHE_NAME = 'coletor-inventario-v4.2';
+// Service Worker - Coletor Inventário PWA v4.3
+const CACHE_NAME = 'coletor-inventario-v4.3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
