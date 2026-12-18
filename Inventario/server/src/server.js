@@ -27,9 +27,41 @@ try {
     }
   }
 }
-const pdfParse = require('pdf-parse');
+// Polyfill seguro para pdf-parse v2 em ambientes Serverless (Vercel/Linux sem @napi-rs/canvas)
+if (typeof globalThis.DOMMatrix === 'undefined') {
+  globalThis.DOMMatrix = class DOMMatrix {
+    constructor(init) {
+      this.a = 1; this.b = 0; this.c = 0; this.d = 1; this.e = 0; this.f = 0;
+      this.m11 = 1; this.m12 = 0; this.m21 = 0; this.m22 = 1; this.m41 = 0; this.m42 = 0;
+      if (Array.isArray(init) && init.length >= 6) {
+        [this.a, this.b, this.c, this.d, this.e, this.f] = init;
+        this.m11 = this.a; this.m12 = this.b; this.m21 = this.c; this.m22 = this.d; this.m41 = this.e; this.m42 = this.f;
+      }
+    }
+    multiply() { return new globalThis.DOMMatrix(); }
+    inverse() { return new globalThis.DOMMatrix(); }
+    translate(tx = 0, ty = 0) { return new globalThis.DOMMatrix([this.a, this.b, this.c, this.d, this.e + tx, this.f + ty]); }
+    scale(sx = 1, sy = sx) { return new globalThis.DOMMatrix([this.a * sx, this.b, this.c, this.d * sy, this.e, this.f]); }
+  };
+}
+if (typeof globalThis.Path2D === 'undefined') {
+  globalThis.Path2D = class Path2D {};
+}
+if (typeof globalThis.ImageData === 'undefined') {
+  globalThis.ImageData = class ImageData {
+    constructor(w, h) { this.width = w || 0; this.height = h || 0; this.data = new Uint8ClampedArray((w || 0) * (h || 0) * 4); }
+  };
+}
 
-// Intelligent DB path resolution (Cloud Linux / Docker vs Local Windows)
+let pdfParse = null;
+try {
+  pdfParse = require('pdf-parse');
+} catch (pdfErr) {
+  console.warn('[PDF Parse warning]:', pdfErr.message);
+}
+
+// Intelligent DB path resolution (Vercel Serverless /tmp vs Cloud Linux / Docker vs Local Windows)
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.NOW_REGION);
 const possibleDbPaths = [
   process.env.DB_PATH,
   path.resolve(__dirname, '../../../inventario.sqlite'),
@@ -40,8 +72,21 @@ const possibleDbPaths = [
   'd:/LadingPage-Inventario/inventario.sqlite'
 ].filter(Boolean);
 
-const DB_PATH = possibleDbPaths.find(p => fs.existsSync(p)) || path.resolve(__dirname, '../../../inventario.sqlite');
-console.log(`[DB] Usando banco de dados em: ${DB_PATH} (Existe: ${fs.existsSync(DB_PATH)})`);
+const SOURCE_DB_PATH = possibleDbPaths.find(p => fs.existsSync(p)) || path.resolve(__dirname, '../../../inventario.sqlite');
+let DB_PATH = SOURCE_DB_PATH;
+if (IS_VERCEL) {
+  const tmpDbPath = '/tmp/inventario.sqlite';
+  if (!fs.existsSync(tmpDbPath) && fs.existsSync(SOURCE_DB_PATH)) {
+    try {
+      fs.copyFileSync(SOURCE_DB_PATH, tmpDbPath);
+      console.log(`[Vercel DB] Snapshot copiado para ${tmpDbPath}`);
+    } catch (e) {
+      console.error('[Vercel DB] Erro ao copiar snapshot para /tmp:', e.message);
+    }
+  }
+  DB_PATH = tmpDbPath;
+}
+console.log(`[DB] Usando banco de dados em: ${DB_PATH} (Existe: ${fs.existsSync(DB_PATH)}, Vercel: ${IS_VERCEL})`);
 
 process.on('uncaughtException', (err) => {
   console.error('[CRITICAL UNCAUGHT EXCEPTION]:', err);
@@ -72,8 +117,25 @@ const TURSO_URL = (process.env.TURSO_DATABASE_URL || 'https://inventario-contage
 const TURSO_TOKEN = process.env.TURSO_AUTH_TOKEN || 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTI1ODc0NDIsImlkIjoiMDFhMTVlODYtMmIwMS03ZTQwLTk5ODctZmY1NjY0NjUwOTc1Iiwia2lkIjoid0tuUjN5OGxoLW5SVDhBcXNGVkI4UlhYWG42dFBqX2h2VDVnRE9ybzY3QSIsInJpZCI6IjBkZjNlOWJmLWI0MGEtNDE0Ni1hMDI5LWE3M2M3NTIxOTg4OSJ9.4XZyt_vTPcQZIkmk8qEgAPtCCpRhRTCKDGECCJHOBAV9rjO0kMczi95NCEGEmLem9NBR9VGxiNxLq5Dx5y6qAg';
 
 let lastTursoSyncTime = null;
+let lastTursoSyncMs = 0;
 let lastTursoStatus = 'Iniciando conexão...';
 let isSyncingTurso = false;
+let activeSyncPromise = null;
+
+// Middleware para Serverless (Vercel): garante dados sempre atualizados do Turso Cloud antes de atender requisições
+app.use('/api', async (req, res, next) => {
+  if (!IS_VERCEL) return next();
+  try {
+    const isWrite = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
+    const staleMs = isWrite ? 15000 : 30000;
+    if (lastTursoSyncMs === 0 || Date.now() - lastTursoSyncMs > staleMs) {
+      await ensureTursoSynced();
+    }
+  } catch (e) {
+    console.warn('[Vercel Turso Middleware Warning]:', e.message);
+  }
+  next();
+});
 
 function valueToTursoArg(val) {
   if (val === null || val === undefined) return { type: 'null' };
@@ -222,44 +284,56 @@ async function syncResetToTurso() {
   }
 }
 
+async function ensureTursoSynced() {
+  if (!TURSO_URL || !TURSO_TOKEN) return;
+  if (activeSyncPromise) return activeSyncPromise;
+  activeSyncPromise = syncFromTurso().finally(() => {
+    activeSyncPromise = null;
+  });
+  return activeSyncPromise;
+}
+
 async function syncFromTurso() {
   if (!TURSO_URL || !TURSO_TOKEN || isSyncingTurso) return;
   isSyncingTurso = true;
   try {
     console.log('[Turso] Sincronizando dados da nuvem Turso para o banco SQLite local...');
-    
+    db.pragma('foreign_keys = OFF');
+
     // 1. Sincronizar lotes_romaneio_emc PRIMEIRO (evita violação de FOREIGN KEY em conferencias_galpao)
     const resLotes = await executeTurso('SELECT * FROM lotes_romaneio_emc');
     if (resLotes && resLotes.results && resLotes.results[0]?.response?.result) {
       const lotes = tursoResultToObjects(resLotes.results[0].response.result);
-      if (lotes.length > 0) {
-        const cols = Object.keys(lotes[0]);
-        const colList = cols.map(c => `"${c}"`).join(', ');
-        const placeholders = cols.map(c => `@${c}`).join(', ');
-        const upsertLote = db.prepare(`INSERT OR REPLACE INTO lotes_romaneio_emc (${colList}) VALUES (${placeholders})`);
-        const runLotesTx = db.transaction((items) => {
+      const runLotesTx = db.transaction((items) => {
+        if (IS_VERCEL) db.prepare('DELETE FROM lotes_romaneio_emc').run();
+        if (items.length > 0) {
+          const cols = Object.keys(items[0]);
+          const colList = cols.map(c => `"${c}"`).join(', ');
+          const placeholders = cols.map(c => `@${c}`).join(', ');
+          const upsertLote = db.prepare(`INSERT OR REPLACE INTO lotes_romaneio_emc (${colList}) VALUES (${placeholders})`);
           for (const l of items) upsertLote.run(l);
-        });
-        runLotesTx(lotes);
-        console.log(`[Turso] Sincronizados ${lotes.length} lotes de romaneio.`);
-      }
+        }
+      });
+      runLotesTx(lotes);
+      console.log(`[Turso] Sincronizados ${lotes.length} lotes de romaneio.`);
     }
 
     // 2. Sincronizar conferencias_galpao
     const resGalpao = await executeTurso('SELECT * FROM conferencias_galpao');
     if (resGalpao && resGalpao.results && resGalpao.results[0]?.response?.result) {
       const rows = tursoResultToObjects(resGalpao.results[0].response.result);
-      if (rows.length > 0) {
-        const cols = Object.keys(rows[0]);
-        const colList = cols.map(c => `"${c}"`).join(', ');
-        const placeholders = cols.map(c => `@${c}`).join(', ');
-        const upsert = db.prepare(`INSERT OR REPLACE INTO conferencias_galpao (${colList}) VALUES (${placeholders})`);
-        const runTx = db.transaction((items) => {
+      const runTx = db.transaction((items) => {
+        if (IS_VERCEL) db.prepare('DELETE FROM conferencias_galpao').run();
+        if (items.length > 0) {
+          const cols = Object.keys(items[0]);
+          const colList = cols.map(c => `"${c}"`).join(', ');
+          const placeholders = cols.map(c => `@${c}`).join(', ');
+          const upsert = db.prepare(`INSERT OR REPLACE INTO conferencias_galpao (${colList}) VALUES (${placeholders})`);
           for (const it of items) upsert.run(it);
-        });
-        runTx(rows);
-        console.log(`[Turso] Sincronizados ${rows.length} itens em conferencias_galpao.`);
-      }
+        }
+      });
+      runTx(rows);
+      console.log(`[Turso] Sincronizados ${rows.length} itens em conferencias_galpao.`);
     }
 
     // 3. Sincronizar expedicao_novos
@@ -285,17 +359,18 @@ async function syncFromTurso() {
       const resExp = await executeTurso('SELECT * FROM expedicao_novos');
       if (resExp && resExp.results && resExp.results[0]?.response?.result) {
         const rowsExp = tursoResultToObjects(resExp.results[0].response.result);
-        if (rowsExp.length > 0) {
-          const cols = Object.keys(rowsExp[0]);
-          const colList = cols.map(c => `"${c}"`).join(', ');
-          const placeholders = cols.map(c => `@${c}`).join(', ');
-          const upsertExp = db.prepare(`INSERT OR REPLACE INTO expedicao_novos (${colList}) VALUES (${placeholders})`);
-          const runExpTx = db.transaction((items) => {
+        const runExpTx = db.transaction((items) => {
+          if (IS_VERCEL) db.prepare('DELETE FROM expedicao_novos').run();
+          if (items.length > 0) {
+            const cols = Object.keys(items[0]);
+            const colList = cols.map(c => `"${c}"`).join(', ');
+            const placeholders = cols.map(c => `@${c}`).join(', ');
+            const upsertExp = db.prepare(`INSERT OR REPLACE INTO expedicao_novos (${colList}) VALUES (${placeholders})`);
             for (const it of items) upsertExp.run(it);
-          });
-          runExpTx(rowsExp);
-          console.log(`[Turso] Sincronizados ${rowsExp.length} equipamentos novos em expedicao_novos.`);
-        }
+          }
+        });
+        runExpTx(rowsExp);
+        console.log(`[Turso] Sincronizados ${rowsExp.length} equipamentos novos em expedicao_novos.`);
       }
     } catch (e) {
       console.warn('[Turso Sync expedicao_novos warning]:', e.message);
@@ -325,10 +400,13 @@ async function syncFromTurso() {
       console.warn('[Turso Sync inventario_rows warning]:', e.message);
     }
 
-    lastTursoSyncTime = new Date().toLocaleString('pt-BR');
+    db.pragma('foreign_keys = ON');
+    lastTursoSyncMs = Date.now();
+    lastTursoSyncTime = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
     lastTursoStatus = 'Conectado e Sincronizado';
     invalidateCache();
   } catch (err) {
+    try { db.pragma('foreign_keys = ON'); } catch (e) {}
     console.error('[Turso Sync Error]:', err.message);
     lastTursoStatus = `Erro: ${err.message}`;
   } finally {
@@ -2288,7 +2366,7 @@ app.get('/api/emc/historico-devolucoes', (req, res) => {
 // ==========================================
 // 4. RESET / LIMPEZA COMPLETA DE CONFERÊNCIAS
 // ==========================================
-app.post('/api/sistema/reset-conferencias', (req, res) => {
+app.post('/api/sistema/reset-conferencias', async (req, res) => {
   try {
     db.prepare('DELETE FROM conferencias_galpao').run();
     db.prepare('DELETE FROM lotes_romaneio_emc').run();
@@ -2298,7 +2376,7 @@ app.post('/api/sistema/reset-conferencias', (req, res) => {
       db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('conferencias_galpao', 'lotes_romaneio_emc')").run();
     } catch (e) {}
 
-    syncResetToTurso();
+    await syncResetToTurso();
     invalidateCache();
 
     res.json({
@@ -4294,12 +4372,16 @@ app.get('*', (req, res, next) => {
 const PORT = process.env.PORT || 5000;
 const HOST = '0.0.0.0';
 
-app.listen(PORT, HOST, () => {
-  console.log(`[API Inventário EMC] Servidor ativo e pronto na porta ${PORT} (${HOST})`);
-  // Sincronização inicial com Turso Cloud
-  syncFromTurso().catch(e => console.error('[Turso startup error]:', e.message));
-  // Sincronização periódica a cada 5 minutos
-  setInterval(() => {
-    syncFromTurso().catch(e => console.error('[Turso periodic sync error]:', e.message));
-  }, 5 * 60 * 1000);
-});
+if (!IS_VERCEL) {
+  app.listen(PORT, HOST, () => {
+    console.log(`[API Inventário EMC] Servidor ativo e pronto na porta ${PORT} (${HOST})`);
+    // Sincronização inicial com Turso Cloud
+    syncFromTurso().catch(e => console.error('[Turso startup error]:', e.message));
+    // Sincronização periódica a cada 5 minutos
+    setInterval(() => {
+      syncFromTurso().catch(e => console.error('[Turso periodic sync error]:', e.message));
+    }, 5 * 60 * 1000);
+  });
+}
+
+export default app;
