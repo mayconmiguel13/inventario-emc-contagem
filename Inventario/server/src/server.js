@@ -2,8 +2,9 @@ import express from 'express';
 import cors from 'cors';
 import { createRequire } from 'module';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import fs from 'fs';
+import zlib from 'zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1772,32 +1773,107 @@ app.post('/api/galpao/editar-tipo', async (req, res) => {
   }
 });
 
-// Helper for robust PDF text extraction across pdf-parse versions
+// Extrator nativo de fallback para PDFs (descomprime streams FlateDecode via zlib sem depender de worker externo)
+function extractPdfTextNativeFallback(buffer) {
+  try {
+    const rawLatin1 = buffer.toString('latin1');
+    const chunks = [];
+    const streamRegex = /stream[\r\n]+([\s\S]*?)[\r\n]*endstream/g;
+    let match;
+    while ((match = streamRegex.exec(rawLatin1)) !== null) {
+      const streamBytes = Buffer.from(match[1], 'latin1');
+      let decoded = null;
+      try {
+        decoded = zlib.inflateSync(streamBytes).toString('latin1');
+      } catch (e1) {
+        try {
+          decoded = zlib.inflateRawSync(streamBytes).toString('latin1');
+        } catch (e2) {
+          decoded = match[1];
+        }
+      }
+      if (!decoded) continue;
+
+      // Extrair operadores de texto PDF: (texto) Tj e [(a) -10 (b)] TJ
+      const textTokens = [];
+      const tjArrayRegex = /\[([^\]]*)\]\s*TJ/g;
+      let arrM;
+      while ((arrM = tjArrayRegex.exec(decoded)) !== null) {
+        const inner = arrM[1];
+        let str = '';
+        const partRegex = /\(((?:\\.|[^\\)])*)\)/g;
+        let pm;
+        while ((pm = partRegex.exec(inner)) !== null) {
+          str += pm[1].replace(/\\([()\\])/g, '$1');
+        }
+        if (str.trim()) textTokens.push(str);
+      }
+
+      const tjSingleRegex = /\(((?:\\.|[^\\)])*)\)\s*(?:Tj|'|")/g;
+      let sM;
+      while ((sM = tjSingleRegex.exec(decoded)) !== null) {
+        const str = sM[1].replace(/\\([()\\])/g, '$1');
+        if (str.trim()) textTokens.push(str);
+      }
+
+      if (textTokens.length > 0) {
+        chunks.push(textTokens.join(' '));
+      }
+    }
+    return chunks.join('\n');
+  } catch (e) {
+    console.warn('[PDF Native Fallback warning]:', e.message);
+    return '';
+  }
+}
+
+// Helper for robust PDF text extraction across pdf-parse versions & Vercel Serverless
 async function extractTextFromPdfBuffer(buffer) {
   try {
+    const PDFParseClass = pdfParse?.PDFParse || pdfParse?.default?.PDFParse || null;
+    if (PDFParseClass) {
+      // Configurar explicitamente o caminho do pdf.worker.mjs quando existir no bundle
+      if (typeof PDFParseClass.setWorker === 'function') {
+        const candidateWorkers = [
+          path.resolve(process.cwd(), 'node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs'),
+          path.resolve(process.cwd(), 'node_modules/pdf-parse/dist/worker/pdf.worker.mjs'),
+          path.resolve(__dirname, '../../../node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs'),
+          path.resolve(__dirname, '../node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs')
+        ];
+        const foundWorker = candidateWorkers.find((p) => fs.existsSync(p));
+        if (foundWorker) {
+          try {
+            PDFParseClass.setWorker(pathToFileURL(foundWorker).href);
+          } catch (wErr) {
+            try { PDFParseClass.setWorker(foundWorker); } catch (e2) {}
+          }
+        }
+      }
+      const parser = new PDFParseClass({ data: buffer });
+      const res = await parser.getText();
+      if (res && res.text && res.text.trim().length > 20) {
+        return res.text;
+      }
+    }
     if (typeof pdfParse === 'function') {
       const res = await pdfParse(buffer);
-      return res.text || '';
+      if (res && res.text && res.text.trim().length > 20) return res.text;
     }
-    if (pdfParse && pdfParse.PDFParse) {
-      const parser = new pdfParse.PDFParse({ data: buffer });
-      const res = await parser.getText();
-      return res.text || '';
-    }
-    if (pdfParse && pdfParse.default) {
-      if (typeof pdfParse.default === 'function') {
-        const res = await pdfParse.default(buffer);
-        return res.text || '';
-      }
-      if (pdfParse.default.PDFParse) {
-        const parser = new pdfParse.default.PDFParse({ data: buffer });
-        const res = await parser.getText();
-        return res.text || '';
-      }
+    if (pdfParse && typeof pdfParse.default === 'function') {
+      const res = await pdfParse.default(buffer);
+      if (res && res.text && res.text.trim().length > 20) return res.text;
     }
   } catch (err) {
     console.error('Error in PDF parser library:', err);
   }
+
+  // Fallback nativo via zlib (funciona mesmo sem worker)
+  const nativeText = extractPdfTextNativeFallback(buffer);
+  if (nativeText && nativeText.trim().length > 20) {
+    console.log(`[PDF] Extraído via fallback nativo zlib (${nativeText.length} chars)`);
+    return nativeText;
+  }
+
   return buffer.toString('utf-8');
 }
 
@@ -1916,6 +1992,67 @@ app.post('/api/emc/parse-pdf', async (req, res) => {
             itemCodigo: itemCode,
             nSerie: tag,
             descricao: cMatch ? cMatch.descricao : descricao,
+            tipo: cMatch ? (cMatch.tipo_estimado || tipo) : tipo,
+            estavaNoGalpao,
+            galpaoId,
+            secretariaOrigem: secOrigem || 'Não Mapeada',
+            servidorOrigem: servidorOrigem || 'Não Declarado',
+            situacaoDuplaConferencia: estavaNoGalpao ? 'no_galpao_confirmado' : 'direto_emc'
+          });
+        }
+      }
+    }
+
+    // Pass 1.5: Global EMC Row Pattern (cobre PDFs extraídos em texto corrido sem quebras de linha por linha da tabela)
+    if (matchedItemsMap.size <= 1) {
+      const flatText = extractedText.replace(/\s+/g, ' ');
+      const globalRowRegex = /\b(\d{1,4})\s+(\d{5,6})\s+([A-Z0-9]{5,12})\s+((?:MONITOR|COMPUTADOR|NOTEBOOK|DESKTOP|TABLET)[^0-9]{2,40}[A-Z0-9\-\s]{0,30})/gi;
+      let gm;
+      while ((gm = globalRowRegex.exec(flatText)) !== null) {
+        const seq = parseInt(gm[1], 10);
+        const itemCode = gm[2].trim().toUpperCase();
+        const tag = gm[3].trim().toUpperCase();
+        const rest = (gm[4] || '').trim();
+
+        let tipo = 'CPU';
+        if (/MONITOR/i.test(rest)) tipo = 'MONITOR';
+        else if (/NOTEBOOK/i.test(rest)) tipo = 'NOTEBOOK';
+        else if (/TABLET/i.test(rest)) tipo = 'TABLET';
+
+        const key = `ITEM_${itemCode}`;
+        if (!matchedItemsMap.has(key)) {
+          const wMatch = warehouseByCode.get(itemCode) || warehouseByCode.get(tag);
+          const cMatch = contractByItem.get(itemCode) || contractBySerie.get(tag);
+          const fMatch = formByCode.get(itemCode) || formByCode.get(tag);
+
+          let estavaNoGalpao = false;
+          let galpaoId = null;
+          let secOrigem = null;
+          let servidorOrigem = null;
+
+          if (wMatch) {
+            estavaNoGalpao = true;
+            galpaoId = wMatch.id;
+            secOrigem = wMatch.secretaria_prevista || wMatch.secretaria_coletada;
+            servidorOrigem = wMatch.servidor_previsto;
+            confirmedWarehouseIds.add(wMatch.id);
+          } else if (fMatch) {
+            secOrigem = fMatch.data.Secretaria;
+            servidorOrigem = fMatch.data['Nome completo do servidor'];
+          } else if (cMatch) {
+            const cf = formByCode.get(String(cMatch.item).toUpperCase());
+            if (cf) {
+              secOrigem = cf.data.Secretaria;
+              servidorOrigem = cf.data['Nome completo do servidor'];
+            }
+          }
+
+          matchedItemsMap.set(key, {
+            key,
+            seq,
+            itemCodigo: itemCode,
+            nSerie: tag,
+            descricao: cMatch ? cMatch.descricao : rest.split(/\s+\d{4,6}\s+/)[0] || `${tipo} DELL (${itemCode})`,
             tipo: cMatch ? (cMatch.tipo_estimado || tipo) : tipo,
             estavaNoGalpao,
             galpaoId,

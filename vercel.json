@@ -4,7 +4,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": "{inventario.sqlite,Inventario/server/src/server.js}"
+      "includeFiles": "{inventario.sqlite,Inventario/server/src/server.js,node_modules/pdf-parse/dist/**}"
     }
   },
   "headers": [
